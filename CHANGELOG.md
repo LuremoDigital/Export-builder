@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- A fresh installation now creates the database columns that export runs need. Without them, every export failed.
+
 ## 1.4.3 — 2026-07-09
 
 ### Added

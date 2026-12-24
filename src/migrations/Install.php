@@ -18,6 +18,11 @@ final class Install extends Migration
         $indexes->db = $this->db;
         $indexes->safeUp();
 
+        // Craft marks every migration as applied on a fresh install, so each one has to run here.
+        $hardenRuns = new m260709_120000_harden_export_runs();
+        $hardenRuns->db = $this->db;
+        $hardenRuns->safeUp();
+
         return true;
     }
 
