@@ -67,7 +67,7 @@ XML exports (Pro) follow Craft's native XML structure: the element type is the r
 
 ## Requirements
 
-- PHP 8.2+ (with the `xmlwriter` extension, enabled by default)
+- PHP 8.2+ (with the `xmlwriter` extension, enabled by default). New installations need PHP 8.4+: Composer refuses the openspout releases for older PHP versions because of [a security advisory](https://github.com/openspout/openspout/security/advisories/GHSA-84qc-g7hh-cwgg)
 - Craft CMS 5.0+
 - Craft queue configured (for larger exports)
 - Craft Commerce (optional, for order/product/variant exports)
