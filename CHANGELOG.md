@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- Allow openspout 5.16.1 and later next to openspout 4, so Composer can install the plugin again without ignoring security advisory GHSA-84qc-g7hh-cwgg. The advisory concerns reading spreadsheets; the plugin only writes them.
+- New installations need PHP 8.4 or later, because no openspout release for PHP 8.2 or 8.3 contains the fix.
+
+### Fixed
+
+- A fresh installation now creates the database columns that export runs need. Without them, every export failed.
+
 ## 1.4.3 — 2026-07-09
 
 ### Added
