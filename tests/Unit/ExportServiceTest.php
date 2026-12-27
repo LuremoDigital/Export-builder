@@ -7,6 +7,7 @@ namespace Luremo\DataExportBuilder\Tests\Unit;
 use Luremo\DataExportBuilder\models\ExportTemplate;
 use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\services\ExportService;
+use OpenSpout\Reader\XLSX\Reader as XlsxReader;
 use PHPUnit\Framework\TestCase;
 
 final class ExportServiceTest extends TestCase
@@ -32,6 +33,52 @@ final class ExportServiceTest extends TestCase
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             \Luremo\DataExportBuilder\helpers\ExportFileHelper::fileMimeType('xlsx')
         );
+    }
+
+    public function testXlsxExportCanBeReadBack(): void
+    {
+        $query = new class () {
+            /** @return iterable<list<object>> */
+            public function batch(int $size): iterable
+            {
+                yield [
+                    (object)['title' => 'Crème & <b>brûlée</b>', 'amount' => '-12.50'],
+                    (object)['title' => '=SUM(A1:A2)', 'amount' => null],
+                ];
+            }
+        };
+        $template = new ExportTemplate([
+            'elementType' => 'entries',
+            'format' => 'xlsx',
+            'fields' => [
+                new ExportField(['fieldPath' => 'title', 'columnLabel' => 'Title', 'sortOrder' => 1]),
+                new ExportField(['fieldPath' => 'amount', 'columnLabel' => 'Amount', 'sortOrder' => 2]),
+            ],
+        ]);
+        $filePath = sys_get_temp_dir() . '/export-builder-' . bin2hex(random_bytes(5)) . '.xlsx';
+
+        try {
+            $method = new \ReflectionMethod(ExportService::class, 'streamXlsxExport');
+            self::assertSame(2, $method->invoke(new ExportService(), $query, $template, $filePath, 2));
+
+            $reader = new XlsxReader();
+            $reader->open($filePath);
+            $rows = [];
+            foreach ($reader->getSheetIterator() as $sheet) {
+                foreach ($sheet->getRowIterator() as $row) {
+                    $rows[] = $row->toArray();
+                }
+            }
+            $reader->close();
+        } finally {
+            @unlink($filePath);
+        }
+
+        self::assertSame([
+            ['Title', 'Amount'],
+            ['Crème & <b>brûlée</b>', '-12.50'],
+            ["'=SUM(A1:A2)", ''],
+        ], $rows);
     }
 
     public function testXmlMimeTypeIsSupported(): void
