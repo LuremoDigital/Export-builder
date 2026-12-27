@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.4 — 2026-12-27
+
 ### Changed
 
 - Allow openspout 5.16.1 and later next to openspout 4, so Composer can install the plugin again without ignoring security advisory GHSA-84qc-g7hh-cwgg. The advisory concerns reading spreadsheets; the plugin only writes them.
