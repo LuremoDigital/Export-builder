@@ -37,6 +37,10 @@ final class PresetServiceTest extends TestCase
             'Line Item Titles',
             'Line Item Quantities',
             'Line Item Totals',
+            'Refund Amounts',
+            'Refund Dates',
+            'Refund References',
+            'Refund Currencies',
         ], array_column($accounting['fields'], 'label'));
 
         self::assertSame('dateOrdered', $accounting['fields'][1]['path']);
@@ -60,5 +64,21 @@ final class PresetServiceTest extends TestCase
         self::assertNotEmpty($presets);
         self::assertSame('catalog', $presets[0]['handle']);
         self::assertSame('defaultVariant.sku', $presets[0]['fields'][5]['path']);
+    }
+
+    public function testRefundColumnsOnlyUseSuccessfulRefunds(): void
+    {
+        $paths = array_column((new PresetService())->getPresetsForElementType('orders')[1]['fields'], 'path');
+
+        foreach (array_filter($paths, static fn(string $path): bool => str_starts_with($path, 'transactions.')) as $path) {
+            self::assertStringStartsWith('transactions.refund.success.', $path);
+        }
+    }
+
+    public function testEveryBuiltInTypeHasAStartingPoint(): void
+    {
+        foreach (['entries', 'users', 'categories', 'tags', 'assets', 'orders', 'products', 'variants'] as $elementType) {
+            self::assertNotEmpty((new PresetService())->getPresetsForElementType($elementType), $elementType);
+        }
     }
 }

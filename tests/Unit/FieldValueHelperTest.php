@@ -145,9 +145,11 @@ final class FieldValueHelperTest extends TestCase
         );
         self::assertSame([20, 19.5], FieldValueHelper::normalizeResolvedValue([20, 19.5], 'json', ', ', 2));
         self::assertSame(
-            ['20.00', '19.50'],
-            FieldValueHelper::normalizeResolvedValue([20, 19.5], FieldValueHelper::MODE_XLSX, ', ', 2)
+            '20.00, 19.50',
+            FieldValueHelper::normalizeResolvedValue([20, 19.5], FieldValueHelper::MODE_XLSX, ', ', 2),
+            'A list is readable text in Excel, not JSON.'
         );
+        self::assertSame(19.5, FieldValueHelper::normalizeResolvedValue(19.5, FieldValueHelper::MODE_XLSX, ', ', 2));
         self::assertTrue(FieldValueHelper::normalizeResolvedValue(true, FieldValueHelper::MODE_XLSX));
     }
 
@@ -174,5 +176,21 @@ final class FieldValueHelperTest extends TestCase
             ['title' => 'Two'],
         ], $mode));
         self::assertSame(42, FieldValueHelper::normalizeResolvedValue(42, $mode));
+    }
+
+    public function testAlignedListsKeepTheirBlanks(): void
+    {
+        $items = [['sku' => 'A', 'note' => ''], ['sku' => 'B', 'note' => 'gift']];
+
+        self::assertSame(' | gift', FieldValueHelper::resolveFieldValue(['items' => $items], 'items.note', 'csv', ' | '));
+        self::assertSame('gift', FieldValueHelper::resolveFieldValue(['items' => $items], 'items.note'));
+    }
+
+    public function testDatesFollowTheChosenFormat(): void
+    {
+        $date = new \DateTimeImmutable('2026-03-24 09:30:00');
+
+        self::assertSame('24-03-2026', FieldValueHelper::normalizeResolvedValue($date, 'csv', ', ', null, 'd-m-Y'));
+        self::assertSame($date, FieldValueHelper::normalizeResolvedValue($date, FieldValueHelper::MODE_XLSX));
     }
 }

@@ -29,4 +29,14 @@ final class FieldDiscoveryServiceTest extends TestCase
             $paths
         );
     }
+
+    public function testOnlyFieldsThatSupportItAreEagerLoaded(): void
+    {
+        $paths = (new FieldDiscoveryService())->getEagerLoadPaths(
+            ['summary', 'title', 'topics', 'author', 'link.url'],
+            ['summary' => false, 'topics' => true, 'link' => false]
+        );
+
+        self::assertSame(['topics', 'author'], $paths);
+    }
 }

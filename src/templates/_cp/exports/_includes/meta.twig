@@ -1,0 +1,27 @@
+{# The sidebar: how is this export doing? #}
+<dl class="meta read-only deb-meta">
+    <div class="data">
+        <dt class="heading">{{ 'Last run'|t('data-export-builder') }}</dt>
+        <dd class="value" data-deb-latest="{{ template.id }}">
+            {% if runs is empty %}
+                {{ 'Never'|t('data-export-builder') }}
+            {% else %}
+                {% include 'data-export-builder/_cp/exports/_includes/run-status' with {run: runs|first} %}
+            {% endif %}
+        </dd>
+    </div>
+    <div class="data">
+        <dt class="heading">{{ 'Next run'|t('data-export-builder') }}</dt>
+        <dd class="value">{{ nextRun ? nextRun|datetime('short') : 'By hand'|t('data-export-builder') }}</dd>
+    </div>
+    <div class="data">
+        <dt class="heading">{{ 'Type of data'|t('data-export-builder') }}</dt>
+        <dd class="value">{{ typeLabel }}</dd>
+    </div>
+    {% if template.creatorId and users[template.creatorId] is defined %}
+        <div class="data">
+            <dt class="heading">{{ 'Made by'|t('data-export-builder') }}</dt>
+            <dd class="value">{{ users[template.creatorId].uiLabel }}</dd>
+        </div>
+    {% endif %}
+</dl>

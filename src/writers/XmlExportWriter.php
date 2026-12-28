@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Luremo\DataExportBuilder\services;
+namespace Luremo\DataExportBuilder\writers;
 
 use Craft;
 use Luremo\DataExportBuilder\helpers\XmlExportHelper;
@@ -18,16 +18,20 @@ use yii\base\Exception;
  * of marking a truncated document as completed. On failure, abort() removes
  * the partial file so malformed XML is never left behind in export storage.
  */
-final class XmlExportWriter
+final class XmlExportWriter implements ExportWriter
 {
     private ?XMLWriter $writer = null;
     private bool $closed = false;
     /** @var array<string, string> */
     private array $cellNames = [];
 
+    /**
+     * @param string[] $columnNames field path per column
+     */
     public function __construct(
         private readonly string $filePath,
         private readonly string $rootElement,
+        private readonly array $columnNames,
     ) {
     }
 
@@ -53,18 +57,18 @@ final class XmlExportWriter
      *
      * Invalid field paths use Craft's native `<item>` fallback.
      *
-     * @param array<string, string> $cells field path => text value
+     * @param array<int, mixed> $values one text value per column
      */
-    public function writeRow(array $cells): void
+    public function writeRow(array $values): void
     {
         $writer = $this->writer ?? throw new Exception('XML writer is not open.');
 
         $writer->startElement('item');
 
-        foreach ($cells as $name => $value) {
+        foreach (array_combine($this->columnNames, $values) as $name => $value) {
             $name = (string)$name;
             $writer->startElement($this->cellNames[$name] ??= XmlExportHelper::nativeElementName($name));
-            $writer->text(XmlExportHelper::cleanTextValue($value));
+            $writer->text(XmlExportHelper::cleanTextValue((string)($value ?? '')));
             $writer->endElement();
         }
 

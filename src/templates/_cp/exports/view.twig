@@ -1,0 +1,22 @@
+{# For people who may run or download an export, but not change it. #}
+{% extends "_layouts/cp" %}
+
+{% set title = template.name %}
+{% set crumbs = [{label: 'Exports'|t('data-export-builder'), url: cpUrl('data-export-builder/exports')}] %}
+
+{% block actionButton %}
+    {% if canRun %}
+        <button type="button" class="btn submit" data-deb-start="{{ template.id }}" data-reload>{{ 'Run'|t('data-export-builder') }}</button>
+    {% endif %}
+{% endblock %}
+
+{% block content %}
+    {% include 'data-export-builder/_cp/exports/_includes/history' %}
+    <hr>
+    <h2>{{ 'Columns'|t('data-export-builder') }}</h2>
+    <p>{{ template.getFieldsSorted()|map(field => field.columnLabel)|join(', ') }}</p>
+{% endblock %}
+
+{% block details %}
+    {% include 'data-export-builder/_cp/exports/_includes/meta' %}
+{% endblock %}
