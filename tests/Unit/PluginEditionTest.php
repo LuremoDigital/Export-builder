@@ -9,11 +9,9 @@ use PHPUnit\Framework\TestCase;
 
 final class PluginEditionTest extends TestCase
 {
-    public function testPluginDeclaresAscendingCraftEditions(): void
+    /** The Plugin Store and the licenses use these handles. Lite is first, so Craft falls back to it. */
+    public function testEditionsHaveTheHandlesOfThePluginStore(): void
     {
-        self::assertSame(
-            [Plugin::EDITION_STANDARD, Plugin::EDITION_PRO],
-            Plugin::editions()
-        );
+        self::assertSame(['lite', 'pro'], Plugin::editions());
     }
 }

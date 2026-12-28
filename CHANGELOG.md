@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.1 - 2026-12-28
+
+### Changed
+
+- The handle of the Lite edition is now `lite`, as in the Plugin Store. It was `standard`. Sites that use Lite do not have to change anything. Code or Twig that checks for the `standard` edition of this plugin has to check for `lite`.
+
+### Fixed
+
+- When you buy Lite from the control panel, Craft asks the Plugin Store for the right edition.
+- Craft shows its license notice when a site with a Lite license runs Pro. It could not tell before.
+
 ## 2.0.0 - 2026-12-28
 
 A new version of the whole plugin: a new editor, a new export engine, and many fixes. Your exports, schedules and run history are kept.
