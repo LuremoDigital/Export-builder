@@ -160,12 +160,33 @@ final class FilterSpecMapperTest extends TestCase
         self::assertSame(['and', '>= 2026-03-24 00:00:00', '<= 2026-03-24 23:59:59'], $param('eq', '2026-03-24', 'date'));
     }
 
+    public function testACustomFieldIsNotMistakenForAColumnOfAnotherType(): void
+    {
+        $query = new class() {
+            public ?string $reference = null;
+
+            public function reference(string $value): void
+            {
+                $this->reference = $value;
+            }
+        };
+        FilterApplier::applyTo($query, [
+            'statuses' => [],
+            'keyword' => '',
+            'fieldConditions' => [['field' => 'reference', 'operator' => 'eq', 'param' => 'ABC']],
+            'relations' => [],
+        ], 'entries');
+
+        self::assertSame('ABC', $query->reference);
+    }
+
     public function testCombinesConditionsOnOneField(): void
     {
         self::assertSame('> 5', FilterApplier::combine(['> 5']));
         self::assertSame(['and', '> 5', '< 9'], FilterApplier::combine(['> 5', '< 9']));
         self::assertSame(['and', '>= a', '<= b', '< c'], FilterApplier::combine([['and', '>= a', '<= b'], '< c']));
         self::assertSame(['and', 'And then'], FilterApplier::combine(['And then']));
+        self::assertSame(['and', '*Smith, John*', 'not Smith, Jane'], FilterApplier::combine(['*Smith\, John*', 'not Smith\, Jane']));
         self::assertTrue(FilterApplier::combine([true, true]));
         self::assertNull(FilterApplier::combine([true, false]));
     }

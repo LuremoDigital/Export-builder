@@ -96,11 +96,13 @@ A new schedule starts at its next moment, not right away. If the cron job was of
 
 You can choose more than one way. When one fails, the others still happen, the run is marked as failed, and the file stays available. **Try again** repeats the export for the same period.
 
+When the delivery settings change while a run is waiting, its file is not sent, because the new recipients may not be meant to see it. **Try again** sends it with the new settings.
+
 - **Email** sends the file as an attachment, up to 15 MB.
 - **Volume** copies the file to one of your asset volumes.
 - **Webhook** sends a `POST` request to a public HTTPS address.
 
-Addresses, the webhook URL and the webhook secret can be environment variables.
+Addresses, the webhook URL and the webhook secret can be environment variables. When one is missing on the server, the run is marked as failed.
 
 ### Webhook
 

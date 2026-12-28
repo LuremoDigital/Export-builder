@@ -103,7 +103,8 @@ final class TemplatesController extends Controller
 
         $payload = $this->discoveryPayload($template);
         $delivery = Plugin::$plugin->get('deliveries')->normalizeSettings($template->settings);
-        foreach (['sources' => 'sourceUid', 'sites' => 'siteUid', 'forms' => 'formId', 'statuses' => 'statuses'] as $list => $filter) {
+        $payload['sources'] = self::keepMissingOptions($payload['sources'], $template->getSourceUid());
+        foreach (['sites' => 'siteUid', 'forms' => 'formId', 'statuses' => 'statuses'] as $list => $filter) {
             $payload[$list] = self::keepMissingOptions($payload[$list], $template->filters[$filter] ?? null);
         }
 

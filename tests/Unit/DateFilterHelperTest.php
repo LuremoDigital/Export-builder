@@ -58,6 +58,8 @@ final class DateFilterHelperTest extends TestCase
     public function testImpossibleDatesAreRejected(): void
     {
         self::assertNull(DateFilterHelper::normalizeDateInput('2026-02-30'));
+        self::assertNull(DateFilterHelper::normalizeDateInput('29 February 2026'));
+        self::assertSame('2028-02-29', DateFilterHelper::normalizeDateInput('29 February 2028'));
         self::assertNull(DateFilterHelper::normalizeDateInput(['year' => '2026', 'month' => '13', 'day' => '1']));
         self::assertSame('2026-02-28', DateFilterHelper::normalizeDateInput(['date' => '2026-02-28']));
     }

@@ -130,20 +130,36 @@ final class ScheduleService extends Component
      */
     private function findSlot(array $settings, DateTimeImmutable $from, bool $next): DateTimeImmutable
     {
-        $hourly = $settings['frequency'] === 'hourly';
-        $step = ($next ? '+1 ' : '-1 ') . ($hourly ? 'hour' : 'day');
+        if ($settings['frequency'] === 'hourly') {
+            return $this->findHourlySlot($settings['minute'], $from, $next);
+        }
 
         // Noon exists on every day, also when the clock changes.
-        $cursor = $hourly ? $from : $from->setTime(12, 0);
+        $cursor = $from->setTime(12, 0);
 
         while (true) {
-            $slot = $cursor->setTime($hourly ? (int)$cursor->format('G') : $settings['hour'], $settings['minute']);
+            $slot = $cursor->setTime($settings['hour'], $settings['minute']);
             if (($next ? $slot > $from : $slot <= $from) && $this->isScheduledDay($settings, $slot)) {
                 return $slot;
             }
 
-            $cursor = $cursor->modify($step);
+            $cursor = $cursor->modify($next ? '+1 day' : '-1 day');
         }
+    }
+
+    /**
+     * Counts in seconds, because an hour on the clock can be missing or come twice when the clock changes.
+     */
+    private function findHourlySlot(int $minute, DateTimeImmutable $from, bool $next): DateTimeImmutable
+    {
+        $slot = $from->getTimestamp() + ($minute - (int)$from->format('i')) * 60 - (int)$from->format('s');
+        if ($next && $slot <= $from->getTimestamp()) {
+            $slot += 3600;
+        } elseif (!$next && $slot > $from->getTimestamp()) {
+            $slot -= 3600;
+        }
+
+        return $from->setTimestamp($slot);
     }
 
     private function isScheduledDay(array $settings, DateTimeImmutable $date): bool

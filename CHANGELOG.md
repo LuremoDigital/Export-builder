@@ -40,6 +40,7 @@ A new version of the whole plugin: a new editor, a new export engine, and many f
 - Someone who may only run or download exports now sees the list and their files, without the settings.
 - An imported export has its schedule off, and no delivery settings.
 - “Try again” uses the period of the first run, and the delivery settings of today.
+- When the delivery settings change while a run is waiting, its file is not sent. “Try again” sends it with the new settings.
 - A failed run says what went wrong when you can do something about it. Other details are in Craft's log.
 - The smaller edition is called Lite everywhere. Its handle is still `standard`.
 

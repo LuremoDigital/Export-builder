@@ -142,9 +142,9 @@ final class TemplateService extends Component
             $template->addError('handle', Plugin::t('Another export already uses this handle.'));
         }
 
-        if ($validateFilters && !$template->hasErrors('elementType')) {
+        if (!$template->hasErrors('elementType')) {
             try {
-                Plugin::$plugin->get('queries')->build($template);
+                $validateFilters ? Plugin::$plugin->get('queries')->build($template) : DateFilterHelper::assertUsable($template->filters);
             } catch (UserException $exception) {
                 $template->addError('filters', $exception->getMessage());
             }
@@ -460,14 +460,18 @@ final class TemplateService extends Component
             static fn(mixed $row): bool => is_array($row) && self::scalarString($row['field'] ?? '') !== ''
         ));
 
+        // A date that does not exist stays as it is, so that it is reported.
+        $date = static fn(string $key): ?string => DateFilterHelper::normalizeDateInput($filters[$key] ?? null)
+            ?? (empty($filters[$key]) ? null : (self::scalarString($filters[$key]) ?: null));
+
         return [
             'sourceUid' => self::scalarString($filters['sourceUid'] ?? $filters['sectionUid'] ?? '') ?: null,
             'siteUid' => self::scalarString($filters['siteUid'] ?? '') ?: null,
             'formId' => $this->normalizeIntegerInput($filters['formId'] ?? null),
             'dateField' => self::scalarString($filters['dateField'] ?? '') ?: null,
             'dateRange' => DateFilterHelper::normalizeRange($filters),
-            'dateFrom' => DateFilterHelper::normalizeDateInput($filters['dateFrom'] ?? null),
-            'dateTo' => DateFilterHelper::normalizeDateInput($filters['dateTo'] ?? null),
+            'dateFrom' => $date('dateFrom'),
+            'dateTo' => $date('dateTo'),
             'completedOnly' => $elementType === 'orders' && filter_var(self::scalarString($filters['completedOnly'] ?? ''), FILTER_VALIDATE_BOOLEAN),
             'statuses' => $this->normalizeStringList(is_array($filters['statuses'] ?? null) ? $filters['statuses'] : []),
             'keyword' => self::scalarString($filters['keyword'] ?? ''),

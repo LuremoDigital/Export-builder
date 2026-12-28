@@ -36,6 +36,10 @@ final class ScheduleServiceTest extends TestCase
         yield 'daily, at the time' => [$daily, '2026-03-24 09:30', '2026-03-24 09:30', '2026-03-25 09:30'];
         yield 'hourly' => [['frequency' => 'hourly', 'minute' => 15], '2026-03-24 00:05', '2026-03-23 23:15', '2026-03-24 00:15'];
 
+        $hourly = ['frequency' => 'hourly', 'minute' => 15];
+        yield 'hourly, after the hour that does not exist' => [$hourly, '2026-03-29 03:05', '2026-03-29 01:15', '2026-03-29 03:15'];
+        yield 'hourly, at the first moment after it' => [$hourly, '2026-03-29 03:15', '2026-03-29 03:15', '2026-03-29 04:15'];
+
         $weekly = ['frequency' => 'weekly', 'hour' => 10, 'weekdays' => ['wed', 'fri']];
         yield 'weekly' => [$weekly, '2026-03-24 12:00', '2026-03-20 10:00', '2026-03-25 10:00'];
         yield 'weekly, a week apart' => [['weekdays' => ['tue']] + $weekly, '2026-03-24 09:00', '2026-03-17 10:00', '2026-03-24 10:00'];

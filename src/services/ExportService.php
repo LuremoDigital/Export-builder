@@ -93,7 +93,10 @@ final class ExportService extends Component
 
     public function shouldQueueForCount(ExportTemplate $template, int $count): bool
     {
-        return $count > (int)($template->settings['queueThreshold'] ?? self::DEFAULT_QUEUE_THRESHOLD);
+        // A threshold that was set with Pro stays saved, but does not count in Lite.
+        $threshold = CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_ADVANCED_QUEUE) ? $template->settings['queueThreshold'] ?? null : null;
+
+        return $count > (int)($threshold ?? self::DEFAULT_QUEUE_THRESHOLD);
     }
 
     /**
@@ -501,7 +504,9 @@ final class ExportService extends Component
         $record->status = ExportRun::STATUS_QUEUED;
         $record->format = $template->format;
         $record->triggeredByUserId = $userId;
-        $record->templateSnapshotJson = $this->buildTemplateSnapshot($template);
+        $record->templateSnapshotJson = $this->buildTemplateSnapshot($template) + [
+            'destinations' => Plugin::$plugin->get('deliveries')->destinationMark($template->settings),
+        ];
         $record->deliveryKey = $this->resolveDeliveryKey($deliveryKey);
         $record->save(false);
 
