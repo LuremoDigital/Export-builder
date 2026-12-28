@@ -87,7 +87,8 @@ final class TemplateServiceTest extends TestCase
 
         self::assertSame('', $template->handle, 'A blank handle is generated when saving.');
         self::assertNull($template->filters['formId']);
-        self::assertNull($template->filters['dateFrom']);
+        // Saving reports it. Dropping it here would widen the period.
+        self::assertSame('not-a-date', $template->filters['dateFrom']);
         self::assertNull($template->settings['retentionDays']);
         self::assertCount(1, $template->fields);
         self::assertSame('slug', $template->fields[0]->columnLabel);

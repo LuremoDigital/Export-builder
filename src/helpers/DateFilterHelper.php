@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\helpers;
 
 use DateTimeImmutable;
+use Luremo\DataExportBuilder\Plugin;
+use yii\base\UserException;
 
 final class DateFilterHelper
 {
@@ -92,6 +94,30 @@ final class DateFilterHelper
     }
 
     /**
+     * A period without a usable date would leave out the date filter, and export everything.
+     *
+     * @param array<string, mixed> $filters
+     * @throws UserException
+     */
+    public static function assertUsable(array $filters): void
+    {
+        if (self::normalizeRange($filters) !== self::RANGE_CUSTOM) {
+            return;
+        }
+
+        $dates = array_filter([$filters['dateFrom'] ?? null, $filters['dateTo'] ?? null]);
+        if ($dates === []) {
+            throw new UserException(Plugin::t('Fill in a start date or an end date for the period.'));
+        }
+
+        foreach ($dates as $date) {
+            if (self::normalizeDateInput($date) === null) {
+                throw new UserException(Plugin::t('“{date}” is not a date that exists. Change the period.', ['date' => (string)$date]));
+            }
+        }
+    }
+
+    /**
      * Replaces a relative range by its dates, so that a retry covers the period of the original run.
      *
      * @param array<string, mixed> $filters
@@ -99,7 +125,7 @@ final class DateFilterHelper
      */
     public static function freeze(array $filters, ?DateTimeImmutable $now = null): array
     {
-        if (self::normalizeRange($filters) === '') {
+        if (in_array(self::normalizeRange($filters), ['', self::RANGE_CUSTOM], true)) {
             return $filters;
         }
 
@@ -153,7 +179,9 @@ final class DateFilterHelper
             return checkdate((int)$match[2], (int)$match[3], (int)$match[1]) ? substr($value, 0, 10) : null;
         }
 
-        $timestamp = strtotime($value);
+        // PHP turns 29 February into 1 March when the year has none. It only gives a warning.
+        $parsed = date_parse($value);
+        $timestamp = $parsed['warning_count'] + $parsed['error_count'] === 0 ? strtotime($value) : false;
 
         return $timestamp !== false ? date('Y-m-d', $timestamp) : null;
     }

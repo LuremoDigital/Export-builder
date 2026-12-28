@@ -69,6 +69,14 @@ final class ExportRunTest extends IntegrationTestCase
                 [$rule('fullName', 'neq', 'Mila Jansen'), $rule('fullName', 'neq', 'Tom Becker')],
                 static fn(User $user): bool => !in_array($user->fullName, ['Mila Jansen', 'Tom Becker'], true),
             ],
+            'is, with a comma' => [
+                [$rule('fullName', 'eq', 'Smith, John')],
+                static fn(User $user): bool => $user->fullName === 'Smith, John',
+            ],
+            'is not, with a comma' => [
+                [$rule('fullName', 'neq', 'Smith, John')],
+                static fn(User $user): bool => $user->fullName !== 'Smith, John',
+            ],
             'a value that starts with an operator' => [
                 [$rule('fullName', 'eq', 'And Then'), $rule('username', 'neq', 'or else')],
                 static fn(User $user): bool => $user->fullName === 'And Then',
@@ -85,7 +93,8 @@ final class ExportRunTest extends IntegrationTestCase
     {
         $extra = new User(['username' => 'or-user', 'email' => 'or@example.test', 'fullName' => 'And Then']);
         $empty = new User(['username' => 'nobody', 'email' => 'nobody@example.test']);
-        foreach ([$extra, $empty] as $user) {
+        $comma = new User(['username' => 'comma', 'email' => 'comma@example.test', 'fullName' => 'Smith, John']);
+        foreach ([$extra, $empty, $comma] as $user) {
             self::assertTrue(\Craft::$app->getElements()->saveElement($user, false));
         }
 
@@ -105,7 +114,7 @@ final class ExportRunTest extends IntegrationTestCase
             self::assertSame($expected, $actual);
             self::assertNotSame([], $actual);
         } finally {
-            foreach ([$extra, $empty] as $user) {
+            foreach ([$extra, $empty, $comma] as $user) {
                 \Craft::$app->getElements()->deleteElement($user, true);
             }
         }
@@ -145,6 +154,100 @@ final class ExportRunTest extends IntegrationTestCase
 
         $this->expectException(\yii\base\UserException::class);
         $this->plugin()->get('exports')->runTemplate($template, null);
+    }
+
+    /** @return array<string, array{array<string, string>}> */
+    public static function unusablePeriods(): array
+    {
+        return [
+            'no dates' => [['dateRange' => 'custom']],
+            'a date that does not exist' => [['dateRange' => 'custom', 'dateFrom' => '2026-02-29']],
+            'one good date' => [['dateFrom' => '2026-02-29', 'dateTo' => '2026-03-31']],
+        ];
+    }
+
+    /** @param array<string, string> $filters */
+    #[DataProvider('unusablePeriods')]
+    public function testAPeriodWithoutAUsableDateDoesNotExportEverything(array $filters): void
+    {
+        $templates = $this->plugin()->get('templates');
+        $config = ['name' => 'Period', 'elementType' => 'users', 'fields' => [['fieldPath' => 'username']], 'filters' => $filters];
+        $template = $templates->createTemplateFromRequest($config);
+        self::assertFalse($templates->saveTemplate($template));
+        self::assertFalse($templates->saveTemplate($templates->createTemplateFromImport(['template' => $config]), false));
+
+        $this->expectException(\yii\base\UserException::class);
+        $this->plugin()->get('exports')->preview($template);
+    }
+
+    public function testAWaitingRunIsNotSentToNewRecipients(): void
+    {
+        $delivery = ['emailRecipients' => ['first@example.test']];
+        $template = $this->template([
+            'elementType' => 'users',
+            'fields' => [['fieldPath' => 'email']],
+            'settings' => ['queueThreshold' => '0', 'delivery' => $delivery],
+        ]);
+        $exports = $this->plugin()->get('exports');
+        $run = $exports->runTemplate($template, 1);
+
+        $template->settings['delivery']['emailRecipients'] = ['second@example.test'];
+        self::assertTrue($this->plugin()->get('templates')->saveTemplate($template));
+        $sent = $this->mailTo(static fn() => $exports->performRun((int)$run->id));
+
+        $finished = $this->plugin()->get('templates')->getRunById((int)$run->id);
+        self::assertSame([], $sent);
+        self::assertSame(ExportRun::STATUS_FAILED, $finished->status);
+        self::assertStringContainsString('delivery settings changed', (string)$finished->errorMessage);
+        self::assertTrue($finished->isDownloadable());
+
+        // "Try again" is a choice for the new recipients.
+        $retry = $exports->retryRun($finished, 1);
+        self::assertSame(['second@example.test'], $this->mailTo(static fn() => $exports->performRun((int)$retry->id)));
+        self::assertSame(ExportRun::STATUS_COMPLETED, $this->plugin()->get('templates')->getRunById((int)$retry->id)->status);
+    }
+
+    public function testAMissingEnvironmentVariableIsAFailedDelivery(): void
+    {
+        $template = $this->template(['elementType' => 'users', 'fields' => [['fieldPath' => 'email']]]);
+        $run = $this->runExport($template);
+        $deliver = function(array $delivery) use ($template, $run): array {
+            $template->settings['delivery'] = $delivery;
+            $run->templateSnapshot['destinations'] = null;
+            $errors = [];
+            $sent = $this->mailTo(function() use ($template, $run, &$errors): void {
+                $errors = $this->plugin()->get('deliveries')->deliverRun($template, $run)['errors'];
+            });
+
+            return [$sent, implode(' ', $errors)];
+        };
+
+        [$sent, $errors] = $deliver(['webhookUrl' => '$DEB_NO_URL', 'emailRecipients' => ['$DEB_NO_MAIL', 'known@example.test']]);
+        self::assertSame(['known@example.test'], $sent);
+        self::assertStringContainsString('$DEB_NO_URL', $errors);
+        self::assertStringContainsString('$DEB_NO_MAIL', $errors);
+
+        self::assertStringContainsString('$DEB_NO_MAIL', $deliver(['emailRecipients' => ['$DEB_NO_MAIL']])[1]);
+        self::assertStringContainsString('$DEB_NO_SECRET', $deliver(['webhookUrl' => 'https://example.com/', 'webhookSecret' => '$DEB_NO_SECRET'])[1]);
+    }
+
+    public function testTheUpdateFrom1ConvertsWaitingRunsToo(): void
+    {
+        $template = $this->template(['elementType' => 'users', 'fields' => [['fieldPath' => 'username']], 'settings' => ['queueThreshold' => '0']]);
+        $run = $this->plugin()->get('exports')->runTemplate($template, null);
+        ExportRunRecord::updateAll(['templateSnapshotJson' => [
+            'filters' => ['fieldConditions' => [['field' => 'isCompleted', 'operator' => 'notEmpty', 'value' => '']]],
+            'settings' => ['delivery' => ['webhookUrl' => 'https://example.com/', 'webhookSecret' => 'secret']],
+        ]], ['id' => $run->id]);
+
+        ob_start();
+        (new \Luremo\DataExportBuilder\migrations\m261228_120000_version_2())->safeUp();
+        ob_end_clean();
+
+        $snapshot = $this->plugin()->get('templates')->getRunById((int)$run->id)->templateSnapshot;
+        self::assertEquals([['field' => 'isCompleted', 'operator' => 'eq', 'value' => '1']], $snapshot['filters']['fieldConditions']);
+        self::assertStringNotContainsString('secret', (string)json_encode($snapshot));
+        self::assertNotEmpty($snapshot['destinations']);
     }
 
     public function testAnExportAboveTheThresholdRunsInTheQueue(): void
@@ -216,6 +319,32 @@ final class ExportRunTest extends IntegrationTestCase
 
         self::assertFileDoesNotExist((string)$run->filePath);
         self::assertFalse($this->plugin()->get('templates')->getRunById((int)$run->id)?->isDownloadable());
+    }
+
+    /**
+     * Writes the emails to a file instead of sending them.
+     *
+     * @return string[] the recipients
+     */
+    private function mailTo(callable $action): array
+    {
+        $recipients = [];
+        $handler = static function(\yii\mail\MailEvent $event) use (&$recipients): void {
+            array_push($recipients, ...array_keys((array)$event->message->getTo()));
+        };
+        $mailer = \Craft::$app->getMailer();
+        $mailer->useFileTransport = true;
+        $mailer->fileTransportPath = sys_get_temp_dir();
+        $mailer->fileTransportCallback = static fn(): string => 'export-builder-test.eml';
+        $mailer->on(\yii\mail\BaseMailer::EVENT_BEFORE_SEND, $handler);
+        try {
+            $action();
+        } finally {
+            $mailer->useFileTransport = false;
+            $mailer->off(\yii\mail\BaseMailer::EVENT_BEFORE_SEND, $handler);
+        }
+
+        return $recipients;
     }
 
     private function countXlsxRows(string $path): int

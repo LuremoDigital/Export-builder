@@ -165,6 +165,7 @@ final class QueryService extends Component
 
     private function applyDates(mixed $query, ExportTemplate $template): void
     {
+        DateFilterHelper::assertUsable($template->filters);
         $dates = DateFilterHelper::resolveRange($template->filters);
         if ($dates['from'] === null && $dates['to'] === null) {
             return;

@@ -623,6 +623,7 @@
     }
 
     async loadPreview() {
+      clearTimeout(this.previewTimer);
       this.previewRequest?.abort();
       const status = this.find('preview-status');
       const body = this.find('preview-body');

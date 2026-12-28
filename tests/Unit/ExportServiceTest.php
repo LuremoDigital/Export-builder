@@ -11,19 +11,20 @@ use PHPUnit\Framework\TestCase;
 
 final class ExportServiceTest extends TestCase
 {
-    public function testShouldQueueForLargeExports(): void
+    public function testLiteDoesNotUseAThresholdThatWasSetWithPro(): void
     {
+        // Without a running plugin, the edition is Lite.
         $service = new ExportService();
         $template = new ExportTemplate([
             'name' => 'Large Export',
             'handle' => 'large-export',
             'elementType' => 'entries',
             'format' => 'csv',
-            'settings' => ['queueThreshold' => 100],
+            'settings' => ['queueThreshold' => 100000],
         ]);
 
-        self::assertFalse($service->shouldQueueForCount($template, 100));
-        self::assertTrue($service->shouldQueueForCount($template, 101));
+        self::assertFalse($service->shouldQueueForCount($template, 1000));
+        self::assertTrue($service->shouldQueueForCount($template, 1001));
     }
 
     public function testXlsxMimeTypeIsSupported(): void

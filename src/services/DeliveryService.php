@@ -48,16 +48,26 @@ final class DeliveryService extends Component
     }
 
     /**
-     * The settings with environment variables filled in.
+     * A mark that changes with the places a file goes to. It is hashed, because a webhook URL can hold a key.
      */
-    private function resolveSettings(array $settings): array
+    public function destinationMark(array $settings): string
     {
-        $delivery = $this->normalizeSettings($settings);
-        $delivery['emailRecipients'] = self::parseEmails($delivery['emailRecipients']);
-        $delivery['webhookUrl'] = trim((string)App::parseEnv($delivery['webhookUrl']));
-        $delivery['webhookSecret'] = (string)App::parseEnv($delivery['webhookSecret']);
+        $places = array_intersect_key($this->normalizeSettings($settings), array_flip(['emailRecipients', 'webhookUrl', 'remoteVolumeUid', 'remoteSubpath']));
 
-        return $delivery;
+        return hash_hmac('sha256', (string)json_encode($places), Craft::$app->getConfig()->getGeneral()->securityKey);
+    }
+
+    /**
+     * Fills in an environment variable. One that is missing must not look like a setting that was left empty.
+     */
+    private static function resolveEnv(string $value): string
+    {
+        $resolved = (string)App::parseEnv($value);
+        if ($value !== '' && trim($resolved) === '') {
+            throw new UserException(Plugin::t('The environment variable {name} is missing or empty on this server.', ['name' => $value]));
+        }
+
+        return $resolved;
     }
 
     /**
@@ -100,7 +110,7 @@ final class DeliveryService extends Component
      */
     public function deliverRun(ExportTemplate $template, ExportRun $run): array
     {
-        $settings = $this->resolveSettings($template->settings);
+        $settings = $this->normalizeSettings($template->settings);
         $channels = array_filter([
             'webhook' => $settings['webhookUrl'] !== '' ? fn() => $this->sendWebhook($template, $run, $settings) : null,
             'email' => $settings['emailRecipients'] !== [] ? fn() => $this->sendEmail($template, $run, $settings) : null,
@@ -112,6 +122,13 @@ final class DeliveryService extends Component
         $errors = [];
         if ($channels !== [] && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
             $errors[] = Plugin::t('Delivery by email, webhook or volume needs the Pro edition.');
+            $channels = [];
+        }
+
+        // The columns are those of when the run was started. New recipients may not be meant to see them.
+        $mark = $run->templateSnapshot['destinations'] ?? null;
+        if ($channels !== [] && $mark !== null && $mark !== $this->destinationMark($template->settings)) {
+            $errors[] = Plugin::t('The delivery settings changed after this run was started, so the file was not sent. Check the file, then choose “Try again” to send it with the new settings.');
             $channels = [];
         }
 
@@ -171,9 +188,15 @@ final class DeliveryService extends Component
             throw new UserException(Plugin::t('The file is too large to email. Use a webhook or a volume instead.'));
         }
 
+        $missing = array_filter($settings['emailRecipients'], static fn(string $email): bool => self::parseEmails([$email]) === []);
+        $recipients = self::parseEmails($settings['emailRecipients']);
+        if ($recipients === []) {
+            self::resolveEnv((string)reset($missing));
+        }
+
         $message = Craft::$app->getMailer()
             ->compose()
-            ->setTo($settings['emailRecipients'])
+            ->setTo($recipients)
             ->setSubject($settings['emailSubject'] !== '' ? $settings['emailSubject'] : Plugin::t('Export ready: {name}', ['name' => $template->name]))
             ->setTextBody(Plugin::t('The export “{name}” is attached. It has {rows, plural, =1{1 row} other{# rows}}.', [
                 'name' => $template->name,
@@ -184,6 +207,9 @@ final class DeliveryService extends Component
         if (!$message->send()) {
             throw new UserException(Plugin::t('The email could not be sent.'));
         }
+
+        // The others have their email. This still has to be known.
+        array_map(self::resolveEnv(...), $missing);
     }
 
     /**
@@ -191,6 +217,8 @@ final class DeliveryService extends Component
      */
     private function sendWebhook(ExportTemplate $template, ExportRun $run, array $settings): void
     {
+        $settings['webhookUrl'] = trim(self::resolveEnv($settings['webhookUrl']));
+        $settings['webhookSecret'] = self::resolveEnv($settings['webhookSecret']);
         $stream = null;
         try {
             $destination = WebhookUrlHelper::resolvePublicDestination($settings['webhookUrl']);
