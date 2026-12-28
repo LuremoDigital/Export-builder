@@ -9,14 +9,32 @@ use craft\base\Component;
 use InvalidArgumentException;
 use Luremo\DataExportBuilder\helpers\ExportFileHelper;
 use Luremo\DataExportBuilder\models\ExportRun;
+use Luremo\DataExportBuilder\Plugin;
 use yii\web\NotFoundHttpException;
 use yii\web\Response;
 
 final class DownloadService extends Component
 {
+    /**
+     * Whoever may run exports can make the same file, so there is no point in hiding this one.
+     * Someone who can only download gets the files they made or whose template they own.
+     */
+    public function canDownload(ExportRun $run): bool
+    {
+        $user = Craft::$app->getUser();
+        if (!$user->checkPermission('downloadDataExports')) {
+            return false;
+        }
+
+        return $user->checkPermission('runDataExports')
+            || $user->checkPermission('manageDataExports')
+            || $run->triggeredByUserId === (int)$user->getId()
+            || Plugin::$plugin->get('templates')->getTemplateById($run->templateId)?->creatorId === (int)$user->getId();
+    }
+
     public function sendRunFile(ExportRun $run): Response
     {
-        if (!$run->isDownloadable() || $run->filePath === null || !is_file($run->filePath)) {
+        if (!$run->isDownloadable()) {
             throw new NotFoundHttpException('The requested export file is no longer available.');
         }
 

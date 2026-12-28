@@ -6,9 +6,43 @@ namespace Luremo\DataExportBuilder\web\assets\cp;
 
 use craft\web\AssetBundle;
 use craft\web\assets\cp\CpAsset as CraftCpAsset;
+use craft\web\View;
+use Luremo\DataExportBuilder\Plugin;
 
 final class CpAsset extends AssetBundle
 {
+    /** The texts that cp.js uses. */
+    private const MESSAGES = [
+        'Add all',
+        'As it is',
+        'Between several values',
+        'Choose',
+        'Choose at least one column to see a preview.',
+        'Clear all',
+        'Column name for {field}',
+        'Comparison',
+        'Date format',
+        'Decimals',
+        'Field',
+        'Move {column}. Use the arrow keys.',
+        'No',
+        'No field matches your search.',
+        'No rows match. Change the filters to see something here.',
+        'Not available for this choice of data. The column stays empty.',
+        'Remove',
+        'Remove {column}',
+        'Report rows where this column is empty',
+        'Settings for {column}',
+        'The preview could not be loaded. Try again.',
+        'Updating…',
+        'Value',
+        'Yes',
+        'You need the permission to download files to see the rows.',
+        '{column} is now column {position} of {total}.',
+        '{total, plural, =1{1 row} other{# rows}} in the file.',
+        '{total, plural, =1{1 row} other{# rows}} in the file. These are the first {shown}.',
+    ];
+
     public function init(): void
     {
         $this->sourcePath = '@luremo/dataexportbuilder/web/assets/cp/dist';
@@ -17,5 +51,14 @@ final class CpAsset extends AssetBundle
         $this->css = ['cp.css'];
 
         parent::init();
+    }
+
+    public function registerAssetFiles($view): void
+    {
+        parent::registerAssetFiles($view);
+
+        if ($view instanceof View) {
+            $view->registerTranslations(Plugin::TRANSLATION_CATEGORY, self::MESSAGES);
+        }
     }
 }

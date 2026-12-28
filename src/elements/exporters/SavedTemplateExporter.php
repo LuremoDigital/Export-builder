@@ -17,6 +17,9 @@ class SavedTemplateExporter extends ElementExporter
 {
     protected const TEMPLATE_ID = 0;
 
+    /** @var array<int, string> template ID => name, so that a list of exporters needs no query per item */
+    private static array $names = [];
+
     public static function classForTemplate(ExportTemplate $template): string
     {
         $templateId = (int)$template->id;
@@ -24,6 +27,7 @@ class SavedTemplateExporter extends ElementExporter
             throw new \InvalidArgumentException('Saved template exporters require a template ID.');
         }
 
+        self::$names[$templateId] = $template->name;
         $className = sprintf('SavedTemplateExporter_%d', $templateId);
         $class = __NAMESPACE__ . '\\' . $className;
 
@@ -43,11 +47,7 @@ class SavedTemplateExporter extends ElementExporter
 
     public static function displayName(): string
     {
-        $fallback = Craft::t(Plugin::TRANSLATION_CATEGORY, 'Saved export template');
-
-        return Craft::t(Plugin::TRANSLATION_CATEGORY, 'Template: {name}', [
-            'name' => static::findTemplate()?->name ?? $fallback,
-        ]);
+        return Plugin::t('Export Builder: {name}', ['name' => self::$names[static::TEMPLATE_ID] ?? static::TEMPLATE_ID]);
     }
 
     public function getFilename(): string
@@ -59,8 +59,8 @@ class SavedTemplateExporter extends ElementExporter
 
     public function export(ElementQueryInterface $query): mixed
     {
-        if (!Craft::$app->getUser()->checkPermission('runDataExports')) {
-            throw new ForbiddenHttpException('You do not have permission to run exports.');
+        if (!Craft::$app->getUser()->checkPermission('runDataExports') || !Craft::$app->getUser()->checkPermission('downloadDataExports')) {
+            throw new ForbiddenHttpException('You do not have permission to download exports.');
         }
 
         $template = $this->template();

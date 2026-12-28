@@ -15,7 +15,7 @@ final class DeliveryServiceTest extends TestCase
         $method = new \ReflectionMethod(DeliveryService::class, 'assertSuccessfulWebhookStatus');
 
         $this->expectException(Exception::class);
-        $this->expectExceptionMessage('Webhook responded with HTTP 302.');
+        $this->expectExceptionMessage('The webhook answered with HTTP status 302.');
         $method->invoke(null, 302);
     }
 

@@ -17,7 +17,10 @@ final class ExportRetentionHelperTest extends TestCase
         self::assertSame(30, ExportRetentionHelper::normalizeDays(30));
         self::assertSame(90, ExportRetentionHelper::normalizeDays('90'));
         self::assertNull(ExportRetentionHelper::normalizeDays('never'));
-        self::assertNull(ExportRetentionHelper::normalizeDays('14'));
+        self::assertSame(14, ExportRetentionHelper::normalizeDays('14'));
+        self::assertNull(ExportRetentionHelper::normalizeDays('0'));
+        self::assertNull(ExportRetentionHelper::normalizeDays('-3'));
+        self::assertNull(ExportRetentionHelper::normalizeDays(['7']));
     }
 
     public function testDetectsExpiredFinishedAt(): void

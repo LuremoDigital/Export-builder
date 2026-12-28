@@ -6,7 +6,7 @@ namespace Luremo\DataExportBuilder\services;
 
 use Craft;
 use craft\base\Component;
-use craft\base\ElementInterface;
+use craft\db\QueryAbortedException;
 use craft\elements\db\ElementQueryInterface;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
@@ -15,8 +15,6 @@ use Luremo\DataExportBuilder\helpers\DateFilterHelper;
 use Luremo\DataExportBuilder\helpers\ExportFileHelper;
 use Luremo\DataExportBuilder\helpers\ExportFormatHelper;
 use Luremo\DataExportBuilder\helpers\ExportRetentionHelper;
-use Luremo\DataExportBuilder\helpers\FilterApplier;
-use Luremo\DataExportBuilder\helpers\FilterSpecMapper;
 use Luremo\DataExportBuilder\helpers\FieldValueHelper;
 use Luremo\DataExportBuilder\helpers\SpreadsheetCellHelper;
 use Luremo\DataExportBuilder\jobs\RunExportJob;
@@ -26,290 +24,477 @@ use Luremo\DataExportBuilder\models\ExportTemplate;
 use Luremo\DataExportBuilder\Plugin;
 use Luremo\DataExportBuilder\records\ExportRunRecord;
 use Luremo\DataExportBuilder\records\ExportTemplateRecord;
-use OpenSpout\Common\Entity\Row as SpoutRow;
-use OpenSpout\Writer\XLSX\Writer as XlsxWriter;
-use verbb\formie\elements\Form as FormieForm;
-use verbb\formie\elements\Submission as FormieSubmission;
-use wheelform\db\Form as WheelformForm;
-use wheelform\db\Message as WheelformMessage;
+use Luremo\DataExportBuilder\writers\CsvExportWriter;
+use Luremo\DataExportBuilder\writers\ExportWriter;
+use Luremo\DataExportBuilder\writers\JsonExportWriter;
+use Luremo\DataExportBuilder\writers\XlsxExportWriter;
+use Luremo\DataExportBuilder\writers\XmlExportWriter;
 use yii\base\Exception;
+use yii\base\UserException;
 
 final class ExportService extends Component
 {
-    private int $defaultQueueThreshold = 1000;
-    private int $batchSize = 200;
+    public const DEFAULT_QUEUE_THRESHOLD = 1000;
+    private const BATCH_SIZE = 200;
 
+    /** A running export saves its progress after every batch, so this long a silence means that it was killed. */
+    private const STALE_AFTER = '-1 hour';
+
+    /**
+     * Starts an export. A small one finishes right away, a large one goes to the queue.
+     *
+     * @throws UserException if the export cannot run as it is set up
+     */
     public function runTemplate(ExportTemplate $template, ?int $userId, bool $forceQueue = false, ?string $deliveryKey = null): ExportRun
     {
-        $query = $this->buildSourceQuery($template);
-        $estimatedCount = $this->estimateRowCount($query);
+        if (!$forceQueue) {
+            $this->assertEditionRuntimeAccess($template);
+            $forceQueue = $this->shouldQueueForCount($template, $this->countRows(Plugin::$plugin->get('queries')->build($template)));
+        }
+
         $run = $this->createRunRecord($template, $userId, $deliveryKey);
-
-        if ($forceQueue || $this->shouldQueueForCount($template, $estimatedCount)) {
-            Craft::$app->getQueue()->push(new RunExportJob(['runId' => $run->id]));
-
-            return $run;
+        if (!$forceQueue) {
+            return $this->performRun((int)$run->id);
         }
-
-        return $this->performRun((int)$run->id);
-    }
-
-    public function performRun(int $runId, ?callable $progressCallback = null): ExportRun
-    {
-        $runRecord = ExportRunRecord::findOne($runId);
-        if ($runRecord === null) {
-            throw new Exception(sprintf('Export run %d could not be found.', $runId));
-        }
-
-        $filePath = null;
 
         try {
-            $template = $this->templateForRun($runRecord);
-            $this->assertEditionRuntimeAccess($template);
-
-            $runRecord->status = ExportRun::STATUS_RUNNING;
-            $runRecord->startedAt = Db::prepareDateForDb(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
-            $runRecord->errorMessage = null;
-            $runRecord->save(false);
-
-            $query = $this->buildSourceQuery($template);
-            $total = $this->estimateRowCount($query);
-            if (!in_array($template->elementType, [
-                CapabilityHelper::ELEMENT_TYPE_WHEELFORM_SUBMISSIONS,
-                CapabilityHelper::ELEMENT_TYPE_FORMIE_SUBMISSIONS,
-            ], true)) {
-                $eagerLoadPaths = Plugin::$plugin->get('fieldDiscovery')->getEagerLoadPaths(
-                    array_map(static fn(ExportField $field): string => $field->fieldPath, $template->getFieldsSorted())
-                );
-
-                $this->applyEagerLoadPaths($query, $eagerLoadPaths);
-            }
-
-            $filePath = ExportFileHelper::buildFilePath($template, new ExportRun(['id' => (int)$runRecord->id, 'format' => $template->format, 'templateId' => $template->id ?? 0]));
-            $rowCount = match ($template->format) {
-                ExportFormatHelper::FORMAT_CSV => $this->streamCsvExport($query, $template, $filePath, $total, (int)$runRecord->id, $progressCallback),
-                ExportFormatHelper::FORMAT_JSON => $this->streamJsonExport($query, $template, $filePath, $total, $progressCallback),
-                ExportFormatHelper::FORMAT_XLSX => $this->streamXlsxExport($query, $template, $filePath, $total, $progressCallback),
-                ExportFormatHelper::FORMAT_XML => $this->streamXmlExport($query, $template, $filePath, $total, $progressCallback),
-                default => throw new Exception(sprintf('Unsupported export format "%s".', $template->format)),
-            };
-
-            $runRecord->status = ExportRun::STATUS_COMPLETED;
-            $runRecord->rowCount = $rowCount;
-            $runRecord->filePath = $filePath;
-            $runRecord->fileName = basename($filePath);
-            $runRecord->fileMimeType = ExportFileHelper::fileMimeType($template->format);
-            $deliveryResult = Plugin::$plugin->get('deliveries')->deliverRun($template, new ExportRun([
-                'id' => (int)$runRecord->id,
-                'templateId' => $template->id ?? 0,
-                'status' => ExportRun::STATUS_COMPLETED,
-                'format' => $template->format,
-                'rowCount' => $rowCount,
-                'filePath' => $filePath,
-                'fileName' => basename($filePath),
-                'fileMimeType' => ExportFileHelper::fileMimeType($template->format),
-                'deliveryKey' => $runRecord->deliveryKey,
-            ]));
-            $runRecord->storageType = $deliveryResult['storageType'];
-            if (!$deliveryResult['keepLocalCopy'] && is_file($filePath)) {
-                unlink($filePath);
-                $runRecord->filePath = null;
-            }
-            $runRecord->finishedAt = Db::prepareDateForDb(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
-            $runRecord->save(false);
-
-            Plugin::$plugin->get('templates')->touchLastRun($template->id ?? 0, (string)$runRecord->finishedAt);
+            Craft::$app->getQueue()->push(new RunExportJob(['runId' => $run->id]));
         } catch (\Throwable $exception) {
-            Craft::error($exception, 'data-export-builder');
+            // Without a job the run would wait forever.
+            ExportRunRecord::deleteAll(['id' => $run->id]);
 
-            if ($filePath !== null && is_file($filePath) && !@unlink($filePath)) {
-                Craft::warning(sprintf('Could not delete failed export file "%s".', $filePath), 'data-export-builder');
-            }
-
-            $runRecord->status = ExportRun::STATUS_FAILED;
-            $runRecord->filePath = null;
-            $runRecord->fileName = null;
-            $runRecord->fileMimeType = null;
-            $runRecord->errorMessage = 'Export failed. Review the Craft logs for details.';
-            $runRecord->finishedAt = Db::prepareDateForDb(new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
-            $runRecord->save(false);
+            throw $exception;
         }
 
-        return Plugin::$plugin->get('templates')->getRunById((int)$runRecord->id)
-            ?? throw new Exception('Unable to reload export run.');
+        return $run;
     }
 
-    private function assertEditionRuntimeAccess(ExportTemplate $template): void
+    /**
+     * Runs a queued export. Never throws for a failed export: the run records the reason.
+     *
+     * @param null|callable(int, int): void $progressCallback
+     */
+    public function performRun(int $runId, ?callable $progressCallback = null): ExportRun
     {
-        if (!CapabilityHelper::supportsElementTypeHandle($template->elementType)) {
-            throw new Exception('This export type requires the Pro edition.');
+        // Two workers can pick up the same run. Only the first one gets it.
+        $claimed = $this->updateRun($runId, [
+            'status' => ExportRun::STATUS_RUNNING,
+            'startedAt' => Db::prepareDateForDb(new \DateTime()),
+        ], ExportRun::STATUS_QUEUED);
+
+        if ($claimed) {
+            $this->execute($this->getRun($runId), $progressCallback);
+        } else {
+            $this->failStaleRuns();
         }
 
-        if (!CapabilityHelper::supportsFormat($template->format)) {
-            throw new Exception('This export format requires the Pro edition.');
-        }
-
-        if ((int)($template->settings['queueThreshold'] ?? $this->defaultQueueThreshold) !== $this->defaultQueueThreshold
-            && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_ADVANCED_QUEUE)
-        ) {
-            throw new Exception('Custom queue thresholds require the Pro edition.');
-        }
+        return $this->getRun($runId);
     }
 
     public function shouldQueueForCount(ExportTemplate $template, int $count): bool
     {
-        $threshold = (int)($template->settings['queueThreshold'] ?? $this->defaultQueueThreshold);
-
-        return $count > $threshold;
+        return $count > (int)($template->settings['queueThreshold'] ?? self::DEFAULT_QUEUE_THRESHOLD);
     }
 
     /**
-     * @return \Generator<int, array<string, mixed>>
+     * Runs the export again for the same period and columns, also if the template has changed.
      */
-    public function exportElementQuery(
-        ElementQueryInterface $query,
-        ExportTemplate $template,
-        string $valueMode = FieldValueHelper::MODE_FLAT_TEXT
-    ): \Generator
+    public function retryRun(ExportRun $run, int $userId): ExportRun
+    {
+        return $this->runTemplate($this->templateForRun($run), $userId, true, $run->deliveryKey);
+    }
+
+    /**
+     * The first rows of an export that may not have been saved yet.
+     *
+     * @return array{total:int,columns:string[],rows:array<int, array<int, string>>}
+     * @throws UserException if the export cannot run as it is set up
+     */
+    public function preview(ExportTemplate $template, int $limit = 5): array
     {
         $this->assertEditionRuntimeAccess($template);
 
+        $queries = Plugin::$plugin->get('queries');
+        $query = $queries->build($template);
+        $total = $this->countRows($query);
+        $queries->eagerLoad($query, $template);
         $fields = $template->getFieldsSorted();
-        $eagerLoadPaths = Plugin::$plugin->get('fieldDiscovery')->getEagerLoadPaths(
-            array_map(static fn(ExportField $field): string => $field->fieldPath, $fields)
-        );
 
-        $this->applyEagerLoadPaths($query, $eagerLoadPaths);
-
-        foreach ($query->batch($this->batchSize) as $elements) {
-            foreach ($elements as $element) {
-                yield $this->sanitizeSpreadsheetRow($this->buildAssocRow($element, $fields, $valueMode), $valueMode);
-            }
-        }
+        return [
+            'total' => $total,
+            'columns' => array_map(static fn(ExportField $field): string => $field->columnLabel, $fields),
+            'rows' => array_map(
+                static fn(mixed $element): array => array_map(
+                    static fn(mixed $value): string => StringHelper::truncate((string)$value, 120, '…'),
+                    self::buildRow($element, $fields, FieldValueHelper::MODE_FLAT_TEXT)
+                ),
+                $query->limit($limit)->all()
+            ),
+        ];
     }
 
-    public function cleanupExpiredFiles(?\DateTimeImmutable $now = null): int
+    /**
+     * The rows for Craft's own export button on an element index.
+     *
+     * Craft goes through the rows more than once, so this cannot be a generator.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function exportElementQuery(ElementQueryInterface $query, ExportTemplate $template): array
     {
-        $now ??= new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-        $retentionDaysByTemplate = [];
-        $cleaned = 0;
+        $this->assertEditionRuntimeAccess($template);
+        Plugin::$plugin->get('queries')->eagerLoad($query, $template);
 
-        foreach (ExportRunRecord::find()
-            ->where(['status' => ExportRun::STATUS_COMPLETED])
-            ->andWhere(['not', ['filePath' => null]])
-            ->each(100) as $run
-        ) {
-            $templateId = (int)$run->templateId;
-            if (!array_key_exists($templateId, $retentionDaysByTemplate)) {
-                $template = ExportTemplateRecord::findOne($templateId);
-                $settings = is_array($template?->settingsJson) ? $template->settingsJson : [];
-                $retentionDaysByTemplate[$templateId] = ExportRetentionHelper::normalizeDays($settings['retentionDays'] ?? null);
+        $fields = $template->getFieldsSorted();
+        $labels = self::uniqueLabels($fields);
+        $rows = [];
+
+        foreach (self::batches($query) as $elements) {
+            foreach ($elements as $element) {
+                $rows[] = array_combine($labels, array_map(
+                    SpreadsheetCellHelper::sanitize(...),
+                    self::buildRow($element, $fields, FieldValueHelper::MODE_FLAT_TEXT)
+                ));
             }
+        }
 
-            $retentionDays = $retentionDaysByTemplate[$templateId];
+        return $rows;
+    }
 
-            if ($retentionDays === null || !ExportRetentionHelper::isExpired($run->finishedAt, $retentionDays, $now)) {
+    /**
+     * Marks runs as failed whose process was killed, for example by a server restart or a memory limit.
+     */
+    public function failStaleRuns(): int
+    {
+        $reason = Plugin::t('The export stopped before it was finished. The server may have restarted or run out of memory.');
+        $stale = ExportRunRecord::find()
+            ->where(['status' => ExportRun::STATUS_RUNNING])
+            ->andWhere(['<', 'dateUpdated', Db::prepareDateForDb(new \DateTime(self::STALE_AFTER))])
+            ->all();
+
+        $failed = 0;
+        foreach ($stale as $run) {
+            if (!$this->updateRun((int)$run->id, [
+                'status' => ExportRun::STATUS_FAILED,
+                'errorMessage' => $reason,
+                'finishedAt' => Db::prepareDateForDb(new \DateTime()),
+            ], ExportRun::STATUS_RUNNING)) {
                 continue;
             }
 
-            $filePath = (string)$run->filePath;
-            if (is_file($filePath)) {
-                if (!ExportFileHelper::isInsideExportPath($filePath)) {
-                    Craft::warning(sprintf('Cleared expired export file outside export storage "%s".', $filePath), 'data-export-builder');
-                } elseif (!@unlink($filePath)) {
-                    Craft::warning(sprintf('Could not delete expired export file "%s".', $filePath), 'data-export-builder');
-                    continue;
-                }
+            $failed++;
+            $template = $run->triggeredByUserId === null ? Plugin::$plugin->get('templates')->getTemplateById((int)$run->templateId) : null;
+            if ($template !== null) {
+                Plugin::$plugin->get('deliveries')->notifyFailure($template, $reason);
             }
+        }
 
-            $run->filePath = null;
-            $run->save(false);
-            $cleaned++;
+        return $failed;
+    }
+
+    /**
+     * Deletes files that are older than their template keeps them. The run stays in the history.
+     */
+    public function cleanupExpiredFiles(?\DateTimeImmutable $now = null): int
+    {
+        $now ??= new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $retentionDays = [];
+        foreach (ExportTemplateRecord::find()->select(['id', 'settingsJson'])->all() as $template) {
+            $settings = is_array($template->settingsJson) ? $template->settingsJson : [];
+            $retentionDays[(int)$template->id] = ExportRetentionHelper::normalizeDays($settings['retentionDays'] ?? null);
+        }
+
+        $cleaned = 0;
+        $runs = ExportRunRecord::find()
+            ->where(['templateId' => array_keys(array_filter($retentionDays))])
+            ->andWhere(['not', ['filePath' => null]])
+            ->andWhere(['not', ['finishedAt' => null]]);
+
+        foreach ($runs->each(100) as $run) {
+            if (
+                ExportRetentionHelper::isExpired($run->finishedAt, (int)$retentionDays[(int)$run->templateId], $now)
+                && ExportFileHelper::deleteFile((string)$run->filePath)
+            ) {
+                $run->filePath = null;
+                $run->save(false);
+                $cleaned++;
+            }
         }
 
         return $cleaned;
     }
 
-    public function buildSourceQuery(ExportTemplate $template): mixed
+    /**
+     * @param null|callable(int, int): void $progressCallback
+     */
+    private function execute(ExportRun $run, ?callable $progressCallback): void
     {
-        if ($template->elementType === CapabilityHelper::ELEMENT_TYPE_WHEELFORM_SUBMISSIONS) {
-            return $this->buildWheelformMessageQuery($template);
-        }
+        $runId = (int)$run->id;
+        $template = null;
+        $result = ['status' => ExportRun::STATUS_COMPLETED];
 
-        if ($template->elementType === CapabilityHelper::ELEMENT_TYPE_FORMIE_SUBMISSIONS) {
-            return $this->buildFormieSubmissionQuery($template);
-        }
+        try {
+            $template = $this->templateForRun($run);
+            $this->assertEditionRuntimeAccess($template);
 
-        $supported = CapabilityHelper::supportedElementTypes();
-        $elementClass = $supported[$template->elementType]['class'] ?? null;
+            $filePath = ExportFileHelper::buildFilePath($template, $run);
+            $written = $this->writeFile($template, $runId, $filePath, $progressCallback);
 
-        if ($elementClass === null || !is_subclass_of($elementClass, ElementInterface::class)) {
-            throw new Exception(sprintf('Unsupported element type "%s".', $template->elementType));
-        }
+            // Deleting an export also deletes its files, but this one was not known yet.
+            if (Plugin::$plugin->get('templates')->getRunById($runId) === null) {
+                ExportFileHelper::deleteFile($filePath);
 
-        /** @var class-string<ElementInterface> $elementClass */
-        $query = $elementClass::find();
-
-        if (method_exists($query, 'status')) {
-            $query->status(null);
-        }
-
-        if (!empty($template->filters['completedOnly']) && method_exists($query, 'isCompleted')) {
-            $query->isCompleted(true);
-        }
-
-        if (method_exists($query, 'site')) {
-            $siteUid = (string)($template->filters['siteUid'] ?? '');
-            $site = $siteUid !== '' ? Craft::$app->getSites()->getSiteByUid($siteUid) : null;
-            $query->site($site?->handle ?? '*');
-        }
-
-        if ($template->elementType === 'entries' && method_exists($query, 'section')) {
-            $sectionUid = (string)($template->filters['sectionUid'] ?? '');
-            if ($sectionUid !== '') {
-                $section = Craft::$app->getEntries()->getSectionByUid($sectionUid);
-                if ($section !== null) {
-                    $query->section($section->handle);
-                }
+                return;
             }
-        }
 
-        if ($template->elementType === CapabilityHelper::ELEMENT_TYPE_PRODUCTS && method_exists($query, 'type')) {
-            $productTypeHandle = (string)($template->filters['productTypeHandle'] ?? '');
-            if ($productTypeHandle !== '') {
-                $query->type($productTypeHandle);
+            $run->rowCount = $written['rows'];
+            $run->filePath = $filePath;
+            $run->fileName = basename($filePath);
+            $run->fileMimeType = ExportFileHelper::fileMimeType($template->format);
+            $this->updateRun($runId, [
+                'rowCount' => $run->rowCount,
+                'filePath' => $run->filePath,
+                'fileName' => $run->fileName,
+                'fileMimeType' => $run->fileMimeType,
+            ]);
+            $result['errorMessage'] = $written['warning'];
+
+            $delivery = Plugin::$plugin->get('deliveries')->deliverRun($template, $run);
+            $result['storageType'] = $delivery['storageType'];
+            if ($delivery['errors'] !== []) {
+                // The file itself is fine, so it stays available for download.
+                $result['status'] = ExportRun::STATUS_FAILED;
+                $result['errorMessage'] = Plugin::t('The file is ready, but it was not delivered everywhere.') . ' ' . implode(' ', $delivery['errors']);
+            } elseif (!$delivery['keepLocalCopy'] && ExportFileHelper::deleteFile($filePath)) {
+                $result['filePath'] = null;
             }
+        } catch (\Throwable $exception) {
+            $result['status'] = ExportRun::STATUS_FAILED;
+            $result['errorMessage'] = $this->describeFailure($exception);
         }
 
-        $dateFrom = DateFilterHelper::normalizeDateInput($template->filters['dateFrom'] ?? null);
-        $dateTo = DateFilterHelper::normalizeDateInput($template->filters['dateTo'] ?? null);
-        $dateQueryMethod = $template->elementType === 'orders' && method_exists($query, 'dateOrdered')
-            ? 'dateOrdered'
-            : 'dateCreated';
-        if (($dateFrom || $dateTo) && method_exists($query, $dateQueryMethod)) {
-            // Leading 'and' is required: a Craft element-query array param without
-            // it defaults to OR, so a from+to range would match (after-from OR
-            // before-to) — i.e. almost every record. 'and' makes it a true range.
-            $range = ['and'];
-            if ($dateFrom) {
-                $range[] = '>= ' . $dateFrom . ' 00:00:00';
-            }
-            if ($dateTo) {
-                $range[] = '<= ' . $dateTo . ' 23:59:59';
-            }
-            $query->{$dateQueryMethod}($range);
+        $finishedAt = Db::prepareDateForDb(new \DateTime());
+        $this->updateRun($runId, $result + ['finishedAt' => $finishedAt]);
+
+        if ($result['status'] === ExportRun::STATUS_COMPLETED) {
+            ExportTemplateRecord::updateAll(['lastRunAt' => $finishedAt], ['id' => $run->templateId]);
+        } elseif ($template !== null && $run->triggeredByUserId === null) {
+            Plugin::$plugin->get('deliveries')->notifyFailure($template, $result['errorMessage']);
         }
-
-        if (method_exists($query, 'orderBy')) {
-            $query->orderBy(['elements.dateCreated' => SORT_DESC, 'elements.id' => SORT_DESC]);
-        }
-
-        $this->applyAdvancedFilters($query, $template);
-
-        return $query;
     }
 
-    private function createRunRecord(ExportTemplate $template, ?int $userId, ?string $deliveryKey = null): ExportRun
+    /**
+     * @param null|callable(int, int): void $progressCallback
+     * @return array{rows:int,warning:?string}
+     */
+    private function writeFile(ExportTemplate $template, int $runId, string $filePath, ?callable $progressCallback): array
+    {
+        $queries = Plugin::$plugin->get('queries');
+        $query = $queries->build($template);
+        $total = $this->countRows($query);
+        $this->updateRun($runId, ['totalRows' => $total, 'rowCount' => 0]);
+        $queries->eagerLoad($query, $template);
+
+        $fields = $template->getFieldsSorted();
+        $mode = match ($template->format) {
+            ExportFormatHelper::FORMAT_JSON => 'json',
+            ExportFormatHelper::FORMAT_XLSX => FieldValueHelper::MODE_XLSX,
+            default => FieldValueHelper::MODE_FLAT_TEXT,
+        };
+        $requiredFields = array_filter($fields, static fn(ExportField $field): bool => !empty($field->settings['warnWhenBlank']));
+        $blanks = [];
+        $missing = null;
+        $rows = 0;
+
+        $writer = $this->createWriter($template, $filePath);
+        try {
+            $writer->open();
+
+            foreach (self::batches($query) as $elements) {
+                foreach ($elements as $element) {
+                    $missing ??= FieldValueHelper::missingColumns($element, $fields);
+                    $values = self::buildRow($element, $fields, $mode);
+                    $writer->writeRow($values);
+                    $rows++;
+
+                    foreach ($requiredFields as $index => $field) {
+                        if ($values[$index] === '' || $values[$index] === null) {
+                            $blanks[$field->columnLabel] = ($blanks[$field->columnLabel] ?? 0) + 1;
+                        }
+                    }
+                }
+
+                $writer->flush();
+                $this->updateRun($runId, ['rowCount' => $rows]);
+                if ($progressCallback !== null) {
+                    $progressCallback($rows, $total);
+                }
+            }
+
+            $writer->close();
+        } catch (\Throwable $exception) {
+            $writer->abort();
+
+            throw $exception;
+        }
+
+        return ['rows' => $rows, 'warning' => $this->describeBlanks($blanks, $missing ?? [])];
+    }
+
+    private function createWriter(ExportTemplate $template, string $filePath): ExportWriter
+    {
+        $fields = $template->getFieldsSorted();
+        $labels = array_map(static fn(ExportField $field): string => $field->columnLabel, $fields);
+        $csv = is_array($template->settings['csv'] ?? null) ? $template->settings['csv'] : [];
+
+        return match ($template->format) {
+            ExportFormatHelper::FORMAT_CSV => new CsvExportWriter(
+                $filePath,
+                $labels,
+                CsvExportWriter::DELIMITERS[$csv['delimiter'] ?? 'comma'] ?? ',',
+                !empty($csv['bom'])
+            ),
+            ExportFormatHelper::FORMAT_JSON => new JsonExportWriter($filePath, self::uniqueLabels($fields)),
+            ExportFormatHelper::FORMAT_XLSX => new XlsxExportWriter($filePath, $labels, array_map(self::numberFormat(...), $fields)),
+            ExportFormatHelper::FORMAT_XML => new XmlExportWriter(
+                $filePath,
+                StringHelper::toCamelCase($template->elementType),
+                array_map(static fn(ExportField $field): string => $field->fieldPath, $fields)
+            ),
+            default => throw new Exception(sprintf('Unsupported export format "%s".', $template->format)),
+        };
+    }
+
+    /** The Excel format of a column, if its settings ask for one. */
+    private static function numberFormat(ExportField $field): ?string
+    {
+        $decimalPlaces = $field->settings['decimalPlaces'] ?? null;
+        if (is_int($decimalPlaces)) {
+            return $decimalPlaces > 0 ? '0.' . str_repeat('0', $decimalPlaces) : '0';
+        }
+
+        return FieldValueHelper::DATE_FORMATS[$field->settings['dateFormat'] ?? ''] ?? null;
+    }
+
+    /**
+     * @param ExportField[] $fields
+     * @return array<int, mixed>
+     */
+    private static function buildRow(mixed $element, array $fields, string $mode): array
+    {
+        return array_map(static function(ExportField $field) use ($element, $mode): mixed {
+            $decimalPlaces = $field->settings['decimalPlaces'] ?? null;
+
+            return FieldValueHelper::resolveFieldValue(
+                $element,
+                $field->fieldPath,
+                $mode,
+                (string)($field->settings['separator'] ?? FieldValueHelper::DEFAULT_SEPARATOR),
+                is_int($decimalPlaces) ? $decimalPlaces : null,
+                (string)($field->settings['dateFormat'] ?? FieldValueHelper::DATE_FORMAT)
+            );
+        }, $fields);
+    }
+
+    /**
+     * JSON keys have to be unique, or the last column with a label would replace the others.
+     *
+     * @param ExportField[] $fields
+     * @return string[]
+     */
+    private static function uniqueLabels(array $fields): array
+    {
+        $labels = [];
+        foreach ($fields as $field) {
+            $label = $field->columnLabel;
+            for ($number = 2; in_array($label, $labels, true); $number++) {
+                $label = sprintf('%s %d', $field->columnLabel, $number);
+            }
+
+            $labels[] = $label;
+        }
+
+        return $labels;
+    }
+
+    /**
+     * @param array<string, int> $blanks column label => number of blank cells
+     * @param string[] $missing labels of columns whose field is gone
+     */
+    private function describeBlanks(array $blanks, array $missing): ?string
+    {
+        $parts = array_map(
+            static fn(string $label, int $count): string => Plugin::t('“{column}” is empty in {count, plural, =1{1 row} other{# rows}}.', [
+                'column' => $label,
+                'count' => $count,
+            ]),
+            array_map(strval(...), array_keys($blanks)),
+            $blanks
+        );
+        foreach ($missing as $label) {
+            $parts[] = Plugin::t('“{column}” is empty, because its field no longer exists.', ['column' => $label]);
+        }
+
+        return $parts !== [] ? implode(' ', $parts) : null;
+    }
+
+    private function describeFailure(\Throwable $exception): string
+    {
+        // Only a UserException is written for the user. Others may hold paths or SQL.
+        if ($exception instanceof UserException) {
+            return $exception->getMessage();
+        }
+
+        Craft::error($exception, 'data-export-builder');
+
+        return Plugin::t('Something went wrong while making the file. The details are in Craft’s log.');
+    }
+
+    private function assertEditionRuntimeAccess(ExportTemplate $template): void
+    {
+        if (!CapabilityHelper::supportsElementTypeHandle($template->elementType)) {
+            throw new UserException(Plugin::t('This type of data needs the Pro edition, or a plugin that is not installed.'));
+        }
+
+        if (!CapabilityHelper::supportsFormat($template->format)) {
+            throw new UserException(Plugin::t('This file format needs the Pro edition.'));
+        }
+    }
+
+    /**
+     * Reads the rows in groups, so that a large export does not fill the memory.
+     *
+     * @return \Generator<int, array<int, mixed>>
+     */
+    private static function batches(mixed $query): \Generator
+    {
+        try {
+            yield from Db::batch($query, self::BATCH_SIZE);
+        } catch (QueryAbortedException) {
+            // Craft stops a query that cannot match anything, for example on a site without sections.
+        }
+    }
+
+    private function countRows(mixed $query): int
+    {
+        return (int)(clone $query)->count();
+    }
+
+    private function getRun(int $runId): ExportRun
+    {
+        return Plugin::$plugin->get('templates')->getRunById($runId)
+            ?? throw new Exception(sprintf('Export run %d could not be found.', $runId));
+    }
+
+    private function updateRun(int $runId, array $values, ?string $onlyWithStatus = null): bool
+    {
+        return ExportRunRecord::updateAll(
+            $values + ['dateUpdated' => Db::prepareDateForDb(new \DateTime())],
+            array_filter(['id' => $runId, 'status' => $onlyWithStatus])
+        ) > 0;
+    }
+
+    private function createRunRecord(ExportTemplate $template, ?int $userId, ?string $deliveryKey): ExportRun
     {
         $record = new ExportRunRecord();
         $record->templateId = $template->id;
@@ -320,8 +505,7 @@ final class ExportService extends Component
         $record->deliveryKey = $this->resolveDeliveryKey($deliveryKey);
         $record->save(false);
 
-        return Plugin::$plugin->get('templates')->getRunById((int)$record->id)
-            ?? throw new Exception('Unable to create export run.');
+        return $this->getRun((int)$record->id);
     }
 
     private function resolveDeliveryKey(?string $deliveryKey): string
@@ -337,413 +521,29 @@ final class ExportService extends Component
         return $deliveryKey;
     }
 
-    private function estimateRowCount(mixed $query): int
-    {
-        return (int)(clone $query)->count();
-    }
-
-    private function streamCsvExport(
-        mixed $query,
-        ExportTemplate $template,
-        string $filePath,
-        int $total,
-        int $runId,
-        ?callable $progressCallback = null
-    ): int {
-        $handle = fopen($filePath, 'wb');
-        if ($handle === false) {
-            throw new Exception(sprintf('Could not open export file "%s" for writing.', $filePath));
-        }
-
-        $fields = $template->getFieldsSorted();
-        fputcsv($handle, array_map(static fn(ExportField $field): string => $field->columnLabel, $fields));
-
-        $processed = 0;
-        $blankCounts = [];
-
-        try {
-            foreach ($query->batch($this->batchSize) as $elements) {
-                foreach ($elements as $element) {
-                    $row = $this->buildRow($element, $fields, 'csv');
-                    fputcsv($handle, array_map([SpreadsheetCellHelper::class, 'sanitize'], $row));
-
-                    foreach ($fields as $index => $field) {
-                        if (($field->settings['warnWhenBlank'] ?? false) && ($row[$index] ?? '') === '') {
-                            $blankCounts[$field->columnLabel] = ($blankCounts[$field->columnLabel] ?? 0) + 1;
-                        }
-                    }
-
-                    $processed++;
-                }
-
-                if ($progressCallback !== null) {
-                    $progressCallback($processed, $total);
-                }
-            }
-        } finally {
-            fclose($handle);
-        }
-
-        foreach ($blankCounts as $field => $blankCount) {
-            Craft::warning(sprintf(
-                'Accounting export field "%s" was blank for %d of %d rows (run ID: %d).',
-                $field,
-                $blankCount,
-                $processed,
-                $runId
-            ), 'data-export-builder');
-        }
-
-        return $processed;
-    }
-
-    private function streamJsonExport(
-        mixed $query,
-        ExportTemplate $template,
-        string $filePath,
-        int $total,
-        ?callable $progressCallback = null
-    ): int {
-        $handle = fopen($filePath, 'wb');
-        if ($handle === false) {
-            throw new Exception(sprintf('Could not open export file "%s" for writing.', $filePath));
-        }
-
-        $fields = $template->getFieldsSorted();
-        fwrite($handle, '[');
-
-        $processed = 0;
-        $isFirstRow = true;
-
-        try {
-            foreach ($query->batch($this->batchSize) as $elements) {
-                foreach ($elements as $element) {
-                    $row = $this->buildAssocRow($element, $fields, 'json');
-                    fwrite($handle, ($isFirstRow ? '' : ',') . PHP_EOL . (json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}'));
-                    $isFirstRow = false;
-                    $processed++;
-                }
-
-                if ($progressCallback !== null) {
-                    $progressCallback($processed, $total);
-                }
-            }
-
-            fwrite($handle, $processed > 0 ? PHP_EOL . ']' : ']');
-        } finally {
-            fclose($handle);
-        }
-
-        return $processed;
-    }
-
-    private function streamXlsxExport(
-        mixed $query,
-        ExportTemplate $template,
-        string $filePath,
-        int $total,
-        ?callable $progressCallback = null
-    ): int {
-        $fields = $template->getFieldsSorted();
-
-        // Stream rows straight to disk with a constant memory footprint. The
-        // previous PhpSpreadsheet implementation built the entire workbook in
-        // memory (one object per cell), which made large operational exports
-        // (tens of thousands of rows) run for minutes and risk OOM in the queue
-        // worker. openspout writes incrementally, so memory stays flat.
-        $writer = new XlsxWriter();
-        $opened = false;
-        $processed = 0;
-
-        try {
-            $writer->openToFile($filePath);
-            $opened = true;
-            $writer->addRow(SpoutRow::fromValues(array_map(
-                static fn(ExportField $field): string => $field->columnLabel,
-                array_values($fields)
-            )));
-
-            foreach ($query->batch($this->batchSize) as $elements) {
-                foreach ($elements as $element) {
-                    $row = $this->buildRow($element, $fields, FieldValueHelper::MODE_XLSX);
-
-                    $cells = [];
-                    foreach (array_values($row) as $value) {
-                        if (is_array($value)) {
-                            $value = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
-                        }
-                        $cells[] = SpreadsheetCellHelper::sanitize((string)($value ?? ''));
-                    }
-
-                    $writer->addRow(SpoutRow::fromValues($cells));
-                    $processed++;
-                }
-
-                if ($progressCallback !== null) {
-                    $progressCallback($processed, $total);
-                }
-            }
-        } finally {
-            if ($opened) {
-                $writer->close();
-            }
-        }
-
-        return $processed;
-    }
-
-    private function streamXmlExport(
-        mixed $query,
-        ExportTemplate $template,
-        string $filePath,
-        int $total,
-        ?callable $progressCallback = null
-    ): int {
-        $fields = $template->getFieldsSorted();
-        $elementNames = array_map(
-            static fn(ExportField $field): string => $field->fieldPath,
-            array_values($fields)
-        );
-
-        $writer = new XmlExportWriter($filePath, StringHelper::toCamelCase($template->elementType));
-        $writer->open();
-
-        $processed = 0;
-
-        try {
-            foreach ($query->batch($this->batchSize) as $elements) {
-                foreach ($elements as $element) {
-                    $row = $this->buildRow($element, $fields, FieldValueHelper::MODE_FLAT_TEXT);
-                    $cells = array_combine($elementNames, array_map(
-                        static fn(mixed $value): string => (string)($value ?? ''),
-                        array_values($row)
-                    ));
-
-                    $writer->writeRow($cells);
-                    $processed++;
-                }
-
-                // Checked per-batch flush: an IO failure (disk full, vanished
-                // mount) fails the run here instead of surfacing after the
-                // export was already reported as progressing.
-                $writer->flush();
-
-                if ($progressCallback !== null) {
-                    $progressCallback($processed, $total);
-                }
-            }
-
-            $writer->close();
-        } catch (\Throwable $exception) {
-            $writer->abort();
-
-            throw $exception;
-        }
-
-        return $processed;
-    }
-
     /**
-     * @param ExportField[] $fields
-     * @return array<int, mixed>
+     * The template as it was when the run started, with the delivery settings of today:
+     * a retry after fixing the webhook has to use the new address.
      */
-    private function buildRow(mixed $element, array $fields, string $format): array
+    private function templateForRun(ExportRun $run): ExportTemplate
     {
-        return array_map(
-            static fn(ExportField $field): mixed => self::resolveExportFieldValue($element, $field, $format),
-            $fields
-        );
-    }
-
-    /**
-     * @param ExportField[] $fields
-     * @return array<string, mixed>
-     */
-    private function buildAssocRow(mixed $element, array $fields, string $format): array
-    {
-        $row = [];
-
-        foreach ($fields as $field) {
-            $row[$field->columnLabel] = self::resolveExportFieldValue($element, $field, $format);
+        $current = Plugin::$plugin->get('templates')->getTemplateById($run->templateId)
+            ?? throw new UserException(Plugin::t('This export no longer exists.'));
+        $snapshot = $run->templateSnapshot;
+        if ($snapshot === []) {
+            return $current;
         }
 
-        return $row;
-    }
+        $settings = is_array($snapshot['settings'] ?? null) ? $snapshot['settings'] : [];
 
-    private static function resolveExportFieldValue(mixed $element, ExportField $field, string $format): mixed
-    {
-        $separator = $field->settings['separator'] ?? ', ';
-        $decimalPlaces = $field->settings['decimalPlaces'] ?? null;
-
-        return FieldValueHelper::resolveFieldValue(
-            $element,
-            $field->fieldPath,
-            $format,
-            is_string($separator) ? $separator : ', ',
-            is_int($decimalPlaces) ? $decimalPlaces : null
-        );
-    }
-
-    /** @param array<string, mixed> $row */
-    private function sanitizeSpreadsheetRow(array $row, string $format): array
-    {
-        if (!in_array($format, ['csv', FieldValueHelper::MODE_XLSX, FieldValueHelper::MODE_FLAT_TEXT], true)) {
-            return $row;
-        }
-
-        return array_map([SpreadsheetCellHelper::class, 'sanitize'], $row);
-    }
-
-    private function buildWheelformMessageQuery(ExportTemplate $template): mixed
-    {
-        if (!CapabilityHelper::isWheelFormInstalled()) {
-            throw new Exception('Wheel Form is not installed.');
-        }
-
-        $formId = (int)($template->filters['formId'] ?? 0);
-        if ($formId <= 0) {
-            throw new Exception('Select a Wheel Form before running this export.');
-        }
-
-        $form = WheelformForm::findOne($formId);
-        if ($form === null) {
-            throw new Exception(sprintf('Wheel Form form %d could not be found.', $formId));
-        }
-
-        $query = WheelformMessage::find()
-            ->where(['form_id' => $formId])
-            ->with(['value.field', 'form'])
-            ->orderBy(['dateCreated' => SORT_DESC, 'id' => SORT_DESC]);
-
-        $dateFrom = DateFilterHelper::normalizeDateInput($template->filters['dateFrom'] ?? null);
-        if ($dateFrom !== null) {
-            $query->andWhere(['>=', 'dateCreated', $dateFrom . ' 00:00:00']);
-        }
-
-        $dateTo = DateFilterHelper::normalizeDateInput($template->filters['dateTo'] ?? null);
-        if ($dateTo !== null) {
-            $query->andWhere(['<=', 'dateCreated', $dateTo . ' 23:59:59']);
-        }
-
-        return $query;
-    }
-
-    private function buildFormieSubmissionQuery(ExportTemplate $template): mixed
-    {
-        if (!CapabilityHelper::isFormieInstalled()) {
-            throw new Exception('Formie is not installed.');
-        }
-
-        $formId = (int)($template->filters['formId'] ?? 0);
-        if ($formId <= 0) {
-            throw new Exception('Select a Formie form before running this export.');
-        }
-
-        $form = FormieForm::find()->status(null)->id($formId)->one();
-        if ($form === null) {
-            throw new Exception(sprintf('Formie form %d could not be found.', $formId));
-        }
-
-        $query = FormieSubmission::find()
-            ->status(null)
-            ->formId($formId)
-            ->orderBy(['elements.dateCreated' => SORT_DESC, 'elements.id' => SORT_DESC]);
-
-        $dateFrom = DateFilterHelper::normalizeDateInput($template->filters['dateFrom'] ?? null);
-        $dateTo = DateFilterHelper::normalizeDateInput($template->filters['dateTo'] ?? null);
-        if (($dateFrom || $dateTo) && method_exists($query, 'dateCreated')) {
-            // Leading 'and' is required: a Craft element-query array param without
-            // it defaults to OR, so a from+to range would match (after-from OR
-            // before-to) — i.e. almost every record. 'and' makes it a true range.
-            $range = ['and'];
-            if ($dateFrom) {
-                $range[] = '>= ' . $dateFrom . ' 00:00:00';
-            }
-            if ($dateTo) {
-                $range[] = '<= ' . $dateTo . ' 23:59:59';
-            }
-            $query->dateCreated($range);
-        }
-
-        $this->applyAdvancedFilters($query, $template);
-
-        return $query;
-    }
-
-    private function applyAdvancedFilters(mixed $query, ExportTemplate $template): void
-    {
-        $fieldPayload = Plugin::$plugin->get('fieldDiscovery')->getDiscoveryPayload(
-            $template->elementType,
-            (string)($template->filters['sectionUid'] ?? ''),
-            false,
-            isset($template->filters['formId']) ? (int)$template->filters['formId'] : null
-        );
-
-        $plan = FilterSpecMapper::toPlan(
-            $template->filters,
-            is_array($fieldPayload['filterableFields'] ?? null) ? $fieldPayload['filterableFields'] : [],
-            is_array($fieldPayload['relationFields'] ?? null) ? $fieldPayload['relationFields'] : [],
-            is_array($fieldPayload['statuses'] ?? null) ? $fieldPayload['statuses'] : [],
-            (bool)($fieldPayload['supportsStatusFilter'] ?? false),
-            (bool)($fieldPayload['supportsKeywordFilter'] ?? false)
-        );
-
-        FilterApplier::applyTo($query, $plan, $template->elementType);
-    }
-
-    /**
-     * @param string[] $paths
-     */
-    private function applyEagerLoadPaths(mixed $query, array $paths): void
-    {
-        foreach (['lineItems' => 'withLineItems', 'transactions' => 'withTransactions'] as $path => $method) {
-            if (in_array($path, $paths, true) && method_exists($query, $method)) {
-                $query->{$method}(true);
-                $paths = array_values(array_diff($paths, [$path]));
-            }
-        }
-
-        if ($paths !== [] && method_exists($query, 'with')) {
-            $query->with($paths);
-        }
-    }
-
-    private function templateForRun(ExportRunRecord $runRecord): ExportTemplate
-    {
-        if (is_array($runRecord->templateSnapshotJson) && $runRecord->templateSnapshotJson !== []) {
-            $snapshot = $runRecord->templateSnapshotJson;
-
-            return $this->templateFromSnapshot($snapshot, (int)$runRecord->templateId, $runRecord->format);
-        }
-
-        return Plugin::$plugin->get('templates')->getTemplateById((int)$runRecord->templateId)
-            ?? throw new Exception(sprintf('Template %d could not be found.', (int)$runRecord->templateId));
-    }
-
-    public function retryRun(ExportRun $run, int $userId): ExportRun
-    {
-        $template = $run->templateSnapshot !== []
-            ? $this->templateFromSnapshot($run->templateSnapshot, $run->templateId, $run->format)
-            : Plugin::$plugin->get('templates')->getTemplateById($run->templateId);
-
-        if ($template === null) {
-            throw new Exception(sprintf('Template %d could not be found.', $run->templateId));
-        }
-
-        return $this->runTemplate($template, $userId, true, $run->deliveryKey);
-    }
-
-    /** @param array<string, mixed> $snapshot */
-    private function templateFromSnapshot(array $snapshot, int $templateId, string $fallbackFormat): ExportTemplate
-    {
         return new ExportTemplate([
-            'id' => $templateId,
-            'name' => (string)($snapshot['name'] ?? 'Export'),
-            'handle' => (string)($snapshot['handle'] ?? 'export'),
-            'elementType' => (string)($snapshot['elementType'] ?? 'entries'),
-            'format' => (string)($snapshot['format'] ?? $fallbackFormat),
+            'id' => $run->templateId,
+            'name' => (string)($snapshot['name'] ?? $current->name),
+            'handle' => (string)($snapshot['handle'] ?? $current->handle),
+            'elementType' => (string)($snapshot['elementType'] ?? $current->elementType),
+            'format' => (string)($snapshot['format'] ?? $run->format),
             'filters' => is_array($snapshot['filters'] ?? null) ? $snapshot['filters'] : [],
-            'settings' => is_array($snapshot['settings'] ?? null) ? $snapshot['settings'] : [],
+            'settings' => array_merge($settings, array_intersect_key($current->settings, ['delivery' => true, 'schedule' => true])),
             'fields' => array_map(static fn(array $field): ExportField => new ExportField([
                 'fieldPath' => (string)($field['fieldPath'] ?? ''),
                 'columnLabel' => (string)($field['columnLabel'] ?? ''),
@@ -761,8 +561,8 @@ final class ExportService extends Component
             'handle' => $template->handle,
             'elementType' => $template->elementType,
             'format' => $template->format,
-            'filters' => $template->filters,
-            'settings' => $template->settings,
+            'filters' => DateFilterHelper::freeze($template->filters),
+            'settings' => array_diff_key($template->settings, ['delivery' => true, 'schedule' => true]),
             'fields' => array_map(static fn(ExportField $field): array => [
                 'fieldPath' => $field->fieldPath,
                 'columnLabel' => $field->columnLabel,

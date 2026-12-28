@@ -72,7 +72,7 @@ final class TemplateServiceTest extends TestCase
                 'dateFrom' => 'not-a-date',
             ],
             'settings' => [
-                'retentionDays' => '14',
+                'retentionDays' => 'soon',
             ],
             'fields' => [
                 [
@@ -85,7 +85,7 @@ final class TemplateServiceTest extends TestCase
             ],
         ]);
 
-        self::assertSame('basic-export', $template->handle);
+        self::assertSame('', $template->handle, 'A blank handle is generated when saving.');
         self::assertNull($template->filters['formId']);
         self::assertNull($template->filters['dateFrom']);
         self::assertNull($template->settings['retentionDays']);
@@ -179,95 +179,95 @@ final class TemplateServiceTest extends TestCase
         self::assertTrue($imported->filters['completedOnly']);
         self::assertSame('Order Number', $imported->fields[0]->columnLabel);
         self::assertSame(['separator' => ' | '], $imported->fields[1]->settings);
-        self::assertArrayNotHasKey('lastScheduledAt', $imported->settings['schedule']);
-
-        $legacyConfig = $service->exportTemplateConfig(new ExportTemplate([
-            'name' => 'Legacy Schedule',
-            'handle' => 'legacy-schedule',
-            'settings' => ['schedule' => 'daily'],
-            'fields' => [
-                new ExportField([
-                    'fieldPath' => 'title',
-                    'columnLabel' => 'Title',
-                ]),
-            ],
-        ]));
-        self::assertArrayNotHasKey('schedule', $legacyConfig['template']['settings']);
-
-        $legacyImport = $service->createTemplateFromImport([
-            'template' => [
-                'name' => 'Legacy Schedule',
-                'handle' => 'legacy-schedule',
-                'settings' => ['schedule' => 'daily'],
-                'fields' => [
-                    [
-                        'fieldPath' => 'title',
-                        'columnLabel' => 'Title',
-                    ],
-                ],
-            ],
-        ]);
-        self::assertArrayNotHasKey('schedule', $legacyImport->settings);
+        self::assertFalse($imported->settings['schedule']['enabled'], 'An import never starts by itself.');
+        self::assertSame('', $imported->settings['delivery']['webhookUrl']);
     }
 
-    public function testCreateTemplateFromRequestNormalizesAdvancedFiltersAgainstDiscoveryPayload(): void
+    public function testImportIgnoresDeliverySettings(): void
+    {
+        $template = (new TemplateService())->createTemplateFromImport(['template' => [
+            'name' => 'Untrusted',
+            'settings' => ['schedule' => 'daily', 'delivery' => ['webhookUrl' => 'https://example.test/hook', 'emailRecipients' => ['a@example.test']]],
+            'fields' => ['not an array', ['fieldPath' => ['nested']], ['fieldPath' => 'title']],
+        ]]);
+
+        self::assertSame('', $template->settings['delivery']['webhookUrl']);
+        self::assertSame([], $template->settings['delivery']['emailRecipients']);
+        self::assertCount(1, $template->fields);
+    }
+
+    public function testHandlesAlwaysStartWithALetter(): void
     {
         $service = new TemplateService();
 
-        $template = $service->createTemplateFromRequest([
-            'name' => 'Filtered Entries',
+        self::assertSame('export-2026-orders', $service->createTemplateFromRequest(['handle' => '2026 Orders'])->handle);
+        self::assertSame('export', $service->createTemplateFromRequest(['handle' => '!!!'])->handle);
+    }
+
+    public function testInvalidFiltersAreKeptSoThatSavingCanReportThem(): void
+    {
+        $filters = (new TemplateService())->createTemplateFromRequest([
+            'elementType' => 'orders',
             'filters' => [
-                'statuses' => ['live', 'deleted'],
+                'sectionUid' => 'legacy-uid',
+                'dateFrom' => '2026-01-01',
+                'statuses' => ['live', 'deleted', ''],
                 'keyword' => ' annual report ',
                 'completedOnly' => '1',
                 'fieldConditions' => [
-                    ['field' => 'title', 'operator' => 'contains', 'value' => 'Board'],
-                    ['field' => 'body', 'operator' => 'contains', 'value' => 'bad,value'],
-                    ['field' => 'andWhere', 'operator' => 'eq', 'value' => 'x'],
+                    ['field' => 'title', 'operator' => 'contains', 'value' => ' Smith, John '],
+                    ['field' => 'body', 'operator' => 'empty', 'value' => 'left over'],
+                    ['field' => '', 'operator' => 'eq', 'value' => 'blank row'],
                 ],
                 'relations' => [
                     ['field' => 'topics', 'targetIds' => '12, 12, no, 15'],
-                    ['field' => 'missing', 'targetIds' => '20'],
+                    ['field' => 'missing', 'targetIds' => ''],
                 ],
             ],
-        ], null, [
-            'supportsStatusFilter' => true,
-            'supportsKeywordFilter' => true,
-            'supportsCompletedFilter' => true,
-            'statuses' => [
-                ['value' => 'live'],
-            ],
-            'filterableFields' => [
-                ['handle' => 'title', 'operators' => [['value' => 'contains']]],
-                ['handle' => 'body', 'operators' => [['value' => 'contains']]],
-                ['handle' => 'andWhere', 'operators' => [['value' => 'eq']]],
-            ],
-            'relationFields' => [
-                ['handle' => 'topics'],
-            ],
-        ]);
+        ])->filters;
 
-        self::assertSame(['live'], $template->filters['statuses']);
-        self::assertSame('annual report', $template->filters['keyword']);
-        self::assertTrue($template->filters['completedOnly']);
+        self::assertSame('legacy-uid', $filters['sourceUid']);
+        self::assertSame('custom', $filters['dateRange']);
+        self::assertSame(['live', 'deleted'], $filters['statuses']);
+        self::assertSame('annual report', $filters['keyword']);
+        self::assertTrue($filters['completedOnly']);
         self::assertSame([
-            [
-                'field' => 'title',
-                'operator' => 'contains',
-                'value' => 'Board',
-            ],
-        ], $template->filters['fieldConditions']);
+            ['field' => 'title', 'operator' => 'contains', 'value' => 'Smith, John'],
+            ['field' => 'body', 'operator' => 'empty', 'value' => ''],
+        ], $filters['fieldConditions']);
         self::assertSame([
-            [
-                'field' => 'topics',
-                'targetIds' => [12, 15],
-            ],
-        ], $template->filters['relations']);
-
-        $malformed = $service->createTemplateFromRequest([
-            'filters' => ['completedOnly' => ['1']],
-        ], null, ['supportsCompletedFilter' => true]);
-        self::assertFalse($malformed->filters['completedOnly']);
+            ['field' => 'topics', 'targetIds' => [12, 15]],
+            ['field' => 'missing', 'targetIds' => []],
+        ], $filters['relations']);
     }
 
+    public function testCompletedOnlyIsForOrders(): void
+    {
+        $service = new TemplateService();
+
+        self::assertFalse($service->createTemplateFromRequest(['elementType' => 'entries', 'filters' => ['completedOnly' => '1']])->filters['completedOnly']);
+        self::assertFalse($service->createTemplateFromRequest(['elementType' => 'orders', 'filters' => ['completedOnly' => ['1']]])->filters['completedOnly']);
+    }
+
+    public function testEmailListsAcceptLinesCommasAndSemicolons(): void
+    {
+        $settings = (new TemplateService())->createTemplateFromRequest([
+            'settings' => ['delivery' => ['emailRecipients' => "a@example.test\nb@example.test; \$ACCOUNTANT, a@example.test"]],
+        ])->settings;
+
+        self::assertSame(['a@example.test', 'b@example.test', '$ACCOUNTANT'], $settings['delivery']['emailRecipients']);
+    }
+
+    public function testReadsTheTimeOfAScheduleFromOneField(): void
+    {
+        $schedule = static fn(array $schedule): array => (new TemplateService())->createTemplateFromRequest([
+            'settings' => ['schedule' => $schedule],
+        ])->settings['schedule'];
+
+        $daily = $schedule(['frequency' => 'daily', 'time' => '06:45', 'minute' => '10']);
+        self::assertSame([6, 45], [$daily['hour'], $daily['minute']]);
+
+        // An hourly export only has minutes.
+        self::assertSame(10, $schedule(['frequency' => 'hourly', 'time' => '06:45', 'minute' => '10'])['minute']);
+    }
 }

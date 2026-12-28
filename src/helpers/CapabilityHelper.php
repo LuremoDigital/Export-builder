@@ -45,7 +45,7 @@ final class CapabilityHelper
 
     public static function isCommerceInstalled(): bool
     {
-        return class_exists(\craft\commerce\Plugin::class) && class_exists(\craft\commerce\elements\Order::class);
+        return class_exists(\craft\commerce\elements\Order::class) && self::isPluginEnabled('commerce');
     }
 
     public static function isWheelFormInstalled(): bool
@@ -108,39 +108,57 @@ final class CapabilityHelper
     }
 
     /**
-     * @return array<string, array{label:string,class:string|null}>
+     * The types of data that can be exported on this site with this edition.
+     *
+     * @return array<string, array{label:string,class:class-string}>
      */
     public static function supportedElementTypes(): array
     {
-        $types = [
-            'entries' => ['label' => 'Entries', 'class' => Entry::class],
-            'users' => ['label' => 'Users', 'class' => User::class],
-            'categories' => ['label' => 'Categories', 'class' => Category::class],
-            'tags' => ['label' => 'Tags', 'class' => Tag::class],
-            'assets' => ['label' => 'Assets', 'class' => Asset::class],
-        ];
-
-        if (self::supportsElementTypeHandle('orders')) {
-            $types['orders'] = ['label' => 'Commerce Orders', 'class' => \craft\commerce\elements\Order::class];
-            $types[self::ELEMENT_TYPE_PRODUCTS] = ['label' => 'Commerce Products', 'class' => \craft\commerce\elements\Product::class];
-            $types[self::ELEMENT_TYPE_VARIANTS] = ['label' => 'Commerce Variants', 'class' => \craft\commerce\elements\Variant::class];
-        }
-
-        if (self::supportsElementTypeHandle(self::ELEMENT_TYPE_WHEELFORM_SUBMISSIONS)) {
-            $types[self::ELEMENT_TYPE_WHEELFORM_SUBMISSIONS] = [
-                'label' => 'Wheel Form Submissions',
-                'class' => \wheelform\db\Message::class,
-            ];
-        }
-
-        if (self::supportsElementTypeHandle(self::ELEMENT_TYPE_FORMIE_SUBMISSIONS)) {
-            $types[self::ELEMENT_TYPE_FORMIE_SUBMISSIONS] = [
-                'label' => 'Formie Submissions',
-                'class' => \verbb\formie\elements\Submission::class,
-            ];
+        $types = [];
+        foreach (self::allElementTypes() as $type) {
+            if ($type['available']) {
+                $types[$type['handle']] = ['label' => $type['label'], 'class' => $type['class']];
+            }
         }
 
         return $types;
+    }
+
+    /**
+     * Every type of data that this site has, also if it needs the Pro edition.
+     *
+     * @return array<int, array{handle:string,label:string,class:class-string,available:bool}>
+     */
+    public static function allElementTypes(): array
+    {
+        $types = [
+            'entries' => ['Entries', Entry::class],
+            'users' => ['Users', User::class],
+            'categories' => ['Categories', Category::class],
+            'tags' => ['Tags', Tag::class],
+            'assets' => ['Assets', Asset::class],
+        ];
+
+        if (self::isCommerceInstalled()) {
+            $types['orders'] = ['Orders', \craft\commerce\elements\Order::class];
+            $types[self::ELEMENT_TYPE_PRODUCTS] = ['Products', \craft\commerce\elements\Product::class];
+            $types[self::ELEMENT_TYPE_VARIANTS] = ['Variants', \craft\commerce\elements\Variant::class];
+        }
+
+        if (self::isFormieInstalled()) {
+            $types[self::ELEMENT_TYPE_FORMIE_SUBMISSIONS] = ['Formie submissions', \verbb\formie\elements\Submission::class];
+        }
+
+        if (self::isWheelFormInstalled()) {
+            $types[self::ELEMENT_TYPE_WHEELFORM_SUBMISSIONS] = ['Wheel Form submissions', \wheelform\db\Message::class];
+        }
+
+        return array_map(static fn(string $handle, array $type): array => [
+            'handle' => $handle,
+            'label' => Plugin::t($type[0]),
+            'class' => $type[1],
+            'available' => self::supportsElementTypeHandle($handle),
+        ], array_keys($types), $types);
     }
 
     private static function isPluginEnabled(string $handle): bool
