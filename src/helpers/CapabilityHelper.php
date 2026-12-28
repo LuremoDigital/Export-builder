@@ -35,7 +35,7 @@ final class CapabilityHelper
             }
         }
 
-        return Plugin::EDITION_STANDARD;
+        return Plugin::EDITION_LITE;
     }
 
     public static function isProEdition(): bool

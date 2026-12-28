@@ -53,10 +53,10 @@ final class ExportFormatHelperTest extends TestCase
 
     public function testEditionAvailabilityMatrix(): void
     {
-        self::assertTrue(ExportFormatHelper::isAvailableForEdition('csv', Plugin::EDITION_STANDARD));
-        self::assertTrue(ExportFormatHelper::isAvailableForEdition('json', Plugin::EDITION_STANDARD));
-        self::assertFalse(ExportFormatHelper::isAvailableForEdition('xlsx', Plugin::EDITION_STANDARD));
-        self::assertFalse(ExportFormatHelper::isAvailableForEdition('xml', Plugin::EDITION_STANDARD));
+        self::assertTrue(ExportFormatHelper::isAvailableForEdition('csv', Plugin::EDITION_LITE));
+        self::assertTrue(ExportFormatHelper::isAvailableForEdition('json', Plugin::EDITION_LITE));
+        self::assertFalse(ExportFormatHelper::isAvailableForEdition('xlsx', Plugin::EDITION_LITE));
+        self::assertFalse(ExportFormatHelper::isAvailableForEdition('xml', Plugin::EDITION_LITE));
         self::assertTrue(ExportFormatHelper::isAvailableForEdition('xlsx', Plugin::EDITION_PRO));
         self::assertTrue(ExportFormatHelper::isAvailableForEdition('xml', Plugin::EDITION_PRO));
     }
@@ -64,7 +64,7 @@ final class ExportFormatHelperTest extends TestCase
     public function testUnknownFormatsFailClosed(): void
     {
         self::assertFalse(ExportFormatHelper::isSupported('yaml'));
-        self::assertFalse(ExportFormatHelper::isAvailableForEdition('yaml', Plugin::EDITION_STANDARD));
+        self::assertFalse(ExportFormatHelper::isAvailableForEdition('yaml', Plugin::EDITION_LITE));
         self::assertFalse(ExportFormatHelper::isAvailableForEdition('yaml', Plugin::EDITION_PRO));
 
         // No CSV fallback anywhere: metadata lookups throw for unknown handles.

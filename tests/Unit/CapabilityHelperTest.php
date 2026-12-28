@@ -12,11 +12,11 @@ final class CapabilityHelperTest extends TestCase
 {
     public function testStandardEditionDoesNotIncludeOperationalProFeatures(): void
     {
-        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_STANDARD, CapabilityHelper::FEATURE_XLSX));
-        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_STANDARD, CapabilityHelper::FEATURE_SCHEDULES));
-        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_STANDARD, CapabilityHelper::FEATURE_DELIVERY));
-        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_STANDARD, CapabilityHelper::FEATURE_ADVANCED_QUEUE));
-        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_STANDARD, CapabilityHelper::FEATURE_FORM_SUBMISSIONS));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_XLSX));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_SCHEDULES));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_DELIVERY));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_ADVANCED_QUEUE));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_FORM_SUBMISSIONS));
     }
 
     public function testProEditionIncludesOperationalFeatures(): void
@@ -30,10 +30,10 @@ final class CapabilityHelperTest extends TestCase
 
     public function testFormatSupportMatchesEdition(): void
     {
-        self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_STANDARD, 'csv'));
-        self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_STANDARD, 'json'));
-        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_STANDARD, 'xlsx'));
-        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_STANDARD, 'xml'));
+        self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_LITE, 'csv'));
+        self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_LITE, 'json'));
+        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_LITE, 'xlsx'));
+        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_LITE, 'xml'));
         self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_PRO, 'xlsx'));
         self::assertTrue(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_PRO, 'xml'));
     }
@@ -42,7 +42,7 @@ final class CapabilityHelperTest extends TestCase
     {
         // Fail closed: an unrecognized format must never slip through edition
         // gating (it previously risked falling back to CSV downstream).
-        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_STANDARD, 'yaml'));
+        self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_LITE, 'yaml'));
         self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_PRO, 'yaml'));
         self::assertFalse(CapabilityHelper::supportsFormatForEdition(Plugin::EDITION_PRO, ''));
     }

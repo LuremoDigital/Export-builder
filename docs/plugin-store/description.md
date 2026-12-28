@@ -9,7 +9,7 @@ Exports you set up once: pick fields, see a preview, and let Craft send the file
 
 Images, in this order: screenshots/1-exports.png to 5-history.png
 Icon: src/icon.svg
-Edition names in Craft Console: Lite (handle: standard) and Pro (handle: pro)
+Edition names in Craft Console: Lite (handle: lite) and Pro (handle: pro)
 
 The long description starts below this comment.
 -->
