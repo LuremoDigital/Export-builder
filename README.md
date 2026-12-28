@@ -62,7 +62,7 @@ Then give the right user groups their permissions under **Settings → Users**. 
 | Delivery by email, webhook or volume | | ✓ |
 | Choose when an export goes to the queue | | ✓ |
 
-You can try every Pro feature for free on a development domain. In project config, the handles of the editions are `standard` (Lite) and `pro`.
+You can try every Pro feature for free on a development domain. In project config, the handles of the editions are `lite` and `pro`. Before 2.0.1, Lite was `standard`. Craft reads that as Lite, so you do not have to change it.
 
 ## Columns
 
