@@ -6,35 +6,41 @@ namespace Luremo\DataExportBuilder\services;
 
 use Craft;
 use craft\base\Component;
-use DateTimeInterface;
+use craft\helpers\App;
+use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
+use craft\helpers\StringHelper;
+use Luremo\DataExportBuilder\helpers\AdvancedFilterHelper;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\helpers\DateFilterHelper;
-use Luremo\DataExportBuilder\helpers\ExportFormatHelper;
+use Luremo\DataExportBuilder\helpers\ExportFileHelper;
 use Luremo\DataExportBuilder\helpers\ExportRetentionHelper;
+use Luremo\DataExportBuilder\helpers\FieldValueHelper;
 use Luremo\DataExportBuilder\helpers\FilterSpecMapper;
 use Luremo\DataExportBuilder\helpers\WebhookUrlHelper;
 use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\models\ExportRun;
 use Luremo\DataExportBuilder\models\ExportTemplate;
+use Luremo\DataExportBuilder\Plugin;
 use Luremo\DataExportBuilder\records\ExportFieldRecord;
 use Luremo\DataExportBuilder\records\ExportRunRecord;
 use Luremo\DataExportBuilder\records\ExportTemplateRecord;
+use Luremo\DataExportBuilder\writers\CsvExportWriter;
 use yii\base\Exception;
+use yii\base\UserException;
 
 final class TemplateService extends Component
 {
-    private const STANDARD_QUEUE_THRESHOLD = 1000;
-
     /**
      * @return ExportTemplate[]
      */
-    public function getAllTemplates(): array
+    public function getAllTemplates(bool $includeFields = false): array
     {
         $records = ExportTemplateRecord::find()
-            ->orderBy(['dateUpdated' => SORT_DESC])
+            ->orderBy(['name' => SORT_ASC])
             ->all();
 
-        return array_map(fn(ExportTemplateRecord $record): ExportTemplate => $this->buildTemplateModel($record, includeFields: false), $records);
+        return array_map(fn(ExportTemplateRecord $record): ExportTemplate => $this->buildTemplateModel($record, $includeFields), $records);
     }
 
     public function getTemplateById(int $templateId): ?ExportTemplate
@@ -64,7 +70,7 @@ final class TemplateService extends Component
     {
         $records = ExportRunRecord::find()
             ->where(['templateId' => $templateId])
-            ->orderBy(['dateCreated' => SORT_DESC])
+            ->orderBy(['id' => SORT_DESC])
             ->limit($limit)
             ->all();
 
@@ -78,42 +84,77 @@ final class TemplateService extends Component
         return $record ? $this->buildRunModel($record) : null;
     }
 
-    public function getFailedRunCount(): int
+    /**
+     * @return array<int, ExportRun> template ID => its latest run
+     */
+    public function getLatestRuns(): array
     {
-        if (!Craft::$app->getDb()->tableExists('{{%dataexportbuilder_export_runs}}')) {
-            return 0;
+        $runs = [];
+        foreach (ExportRunRecord::find()->where(['id' => $this->latestRunIds()])->all() as $record) {
+            $runs[(int)$record->templateId] = $this->buildRunModel($record);
         }
 
-        return (int)ExportRunRecord::find()->where(['status' => ExportRun::STATUS_FAILED])->count();
+        return $runs;
     }
 
-    public function saveTemplate(ExportTemplate $template, bool $validate = true): bool
+    /** The number of exports that need attention: a new run that succeeds clears the failure. */
+    public function getFailedTemplateCount(): int
     {
-        if ($validate && !$template->validate()) {
-            return false;
+        return (int)ExportRunRecord::find()
+            ->where(['id' => $this->latestRunIds(), 'status' => ExportRun::STATUS_FAILED])
+            ->count();
+    }
+
+    /** @return int[] */
+    private function latestRunIds(): array
+    {
+        return array_map(intval(...), ExportRunRecord::find()->select(['MAX([[id]])'])->groupBy(['templateId'])->column());
+    }
+
+    /**
+     * @param bool $validateFilters whether filters have to work on this site; an import may still need to be adjusted
+     */
+    public function saveTemplate(ExportTemplate $template, bool $validateFilters = true): bool
+    {
+        $needsHandle = $template->handle === '';
+        if ($needsHandle) {
+            $template->handle = $this->generateUniqueHandle($template->name);
         }
 
-        if ($template->fields === []) {
-            $template->addError('fields', 'Select at least one export field.');
+        $template->validate();
 
-            return false;
+        if ($template->fields === []) {
+            $template->addError('fields', Plugin::t('Choose at least one column.'));
         }
 
         foreach ($template->fields as $field) {
             if (!$field->validate()) {
-                $template->addErrors($field->getErrors());
-
-                return false;
+                $template->addError('fields', sprintf('%s: %s', $field->columnLabel, implode(' ', $field->getFirstErrors())));
             }
         }
 
-        if (!$this->validateEditionAccess($template)) {
-            return false;
+        $this->validateEditionAccess($template);
+        $this->validateSchedule($template);
+        $this->validateDelivery($template);
+
+        $existing = ExportTemplateRecord::findOne(['handle' => $template->handle]);
+        if ($existing !== null && (int)$existing->id !== (int)$template->id) {
+            $template->addError('handle', Plugin::t('Another export already uses this handle.'));
         }
 
-        $existing = ExportTemplateRecord::find()->where(['handle' => $template->handle])->one();
-        if ($existing !== null && (int)$existing->id !== (int)$template->id) {
-            $template->addError('handle', 'Handle must be unique.');
+        if ($validateFilters && !$template->hasErrors('elementType')) {
+            try {
+                Plugin::$plugin->get('queries')->build($template);
+            } catch (UserException $exception) {
+                $template->addError('filters', $exception->getMessage());
+            }
+        }
+
+        if ($template->hasErrors()) {
+            // The name may still change, and the handle with it.
+            if ($needsHandle) {
+                $template->handle = '';
+            }
 
             return false;
         }
@@ -125,6 +166,14 @@ final class TemplateService extends Component
                 throw new Exception('Unable to load export template record.');
             }
 
+            // A new or changed schedule starts at its next moment, not with the one that just passed.
+            $schedules = Plugin::$plugin->get('schedules');
+            $schedule = $schedules->normalizeSettings($template->settings);
+            if ($schedule['enabled'] && $schedule !== $schedules->normalizeSettings(is_array($record->settingsJson) ? $record->settingsJson : [])) {
+                $template->lastScheduledSlot = new \DateTime();
+                $record->lastScheduledSlot = Db::prepareDateForDb($template->lastScheduledSlot);
+            }
+
             $record->name = $template->name;
             $record->handle = $template->handle;
             $record->elementType = $template->elementType;
@@ -132,7 +181,6 @@ final class TemplateService extends Component
             $record->filtersJson = $template->filters;
             $record->settingsJson = $template->settings;
             $record->creatorId = $template->creatorId;
-            $record->lastRunAt = $template->lastRunAt;
             $record->save(false);
 
             $template->id = (int)$record->id;
@@ -164,68 +212,117 @@ final class TemplateService extends Component
         return true;
     }
 
-    private function validateEditionAccess(ExportTemplate $template): bool
+    private function validateEditionAccess(ExportTemplate $template): void
     {
         if (!CapabilityHelper::supportsElementTypeHandle($template->elementType)) {
-            $template->addError('elementType', 'This export type requires the Pro edition.');
-
-            return false;
+            $template->addError('elementType', Plugin::t('This type of data needs the Pro edition, or a plugin that is not installed.'));
         }
 
         if (!CapabilityHelper::supportsFormat($template->format)) {
-            $template->addError('format', ExportFormatHelper::isSupported($template->format)
-                ? sprintf('%s exports require the Pro edition.', ExportFormatHelper::label($template->format))
-                : 'This export format is not supported.');
-
-            return false;
+            $template->addError('format', Plugin::t('This file format needs the Pro edition.'));
         }
 
-        if (!$this->isQueueThresholdAllowed($template->settings) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_ADVANCED_QUEUE)) {
-            $template->addError('settings', 'Custom queue thresholds require the Pro edition.');
-
-            return false;
+        $settings = $template->settings;
+        if (
+            (int)($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD) !== ExportService::DEFAULT_QUEUE_THRESHOLD
+            && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_ADVANCED_QUEUE)
+        ) {
+            $template->addError('queueThreshold', Plugin::t('Changing when an export goes to the queue needs the Pro edition.'));
         }
 
-        if ($this->usesScheduling($template->settings) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
-            $template->addError('settings', 'Scheduled exports require the Pro edition.');
-
-            return false;
+        if (!empty($settings['schedule']['enabled']) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
+            $template->addError('schedule', Plugin::t('Schedules need the Pro edition.'));
         }
 
-        if ($this->usesDelivery($template->settings) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
-            $template->addError('settings', 'Email, webhook, and volume delivery require the Pro edition.');
+        $delivery = is_array($settings['delivery'] ?? null) ? $settings['delivery'] : [];
+        if (
+            !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)
+            && array_filter(array_intersect_key($delivery, ['emailRecipients' => 1, 'webhookUrl' => 1, 'remoteVolumeUid' => 1])) !== []
+        ) {
+            $template->addError('delivery', Plugin::t('Delivery by email, webhook or volume needs the Pro edition.'));
+        }
+    }
 
-            return false;
+    private function validateSchedule(ExportTemplate $template): void
+    {
+        $schedule = is_array($template->settings['schedule'] ?? null) ? $template->settings['schedule'] : [];
+        if (empty($schedule['enabled'])) {
+            return;
         }
 
-        $webhookUrl = trim((string)($template->settings['delivery']['webhookUrl'] ?? ''));
+        if (($schedule['frequency'] ?? null) === 'weekly' && empty($schedule['weekdays'])) {
+            $template->addError('weekdays', Plugin::t('Choose at least one day.'));
+        }
+
+        $this->validateEmails($template, 'notifyEmails', $schedule['notifyEmails'] ?? []);
+    }
+
+    private function validateDelivery(ExportTemplate $template): void
+    {
+        $delivery = is_array($template->settings['delivery'] ?? null) ? $template->settings['delivery'] : [];
+        $this->validateEmails($template, 'emailRecipients', $delivery['emailRecipients'] ?? []);
+
+        $webhookUrl = (string)($delivery['webhookUrl'] ?? '');
         if ($webhookUrl !== '') {
             try {
-                WebhookUrlHelper::assertValidConfiguration($webhookUrl);
+                WebhookUrlHelper::assertValidConfiguration((string)App::parseEnv($webhookUrl));
             } catch (\InvalidArgumentException $exception) {
-                $template->addError('settings', $exception->getMessage());
-
-                return false;
+                $template->addError('webhookUrl', $exception->getMessage());
             }
         }
+    }
+
+    /**
+     * @param string[] $emails addresses or environment variables
+     */
+    private function validateEmails(ExportTemplate $template, string $attribute, array $emails): void
+    {
+        foreach ($emails as $email) {
+            $parsed = DeliveryService::parseEmails([$email]);
+            $invalid = array_filter($parsed, static fn(string $address): bool => filter_var($address, FILTER_VALIDATE_EMAIL) === false);
+            if ($parsed === [] || $invalid !== []) {
+                $template->addError($attribute, Plugin::t('“{email}” is not a valid email address.', ['email' => $email]));
+            }
+        }
+    }
+
+    /**
+     * Deletes an export with its history and its files.
+     */
+    public function deleteTemplate(int $templateId): bool
+    {
+        $paths = ExportRunRecord::find()
+            ->select(['filePath'])
+            ->where(['templateId' => $templateId])
+            ->andWhere(['not', ['filePath' => null]])
+            ->column();
+
+        if (!ExportTemplateRecord::deleteAll(['id' => $templateId])) {
+            return false;
+        }
+
+        array_map(ExportFileHelper::deleteFile(...), $paths);
 
         return true;
     }
 
-    public function deleteTemplate(int $templateId): bool
-    {
-        return (bool)ExportTemplateRecord::deleteAll(['id' => $templateId]);
-    }
-
+    /**
+     * Copies an export. The copy has its schedule turned off, so that nothing is sent twice.
+     */
     public function duplicateTemplate(ExportTemplate $template, int $creatorId): ExportTemplate
     {
+        $settings = $template->settings;
+        if (is_array($settings['schedule'] ?? null)) {
+            $settings['schedule']['enabled'] = false;
+        }
+
         $duplicate = new ExportTemplate([
-            'name' => $template->name . ' Copy',
-            'handle' => $this->generateHandle($template->handle . '-copy'),
+            'name' => Plugin::t('{name} (copy)', ['name' => $template->name]),
+            'handle' => $this->generateUniqueHandle($template->handle . '-copy'),
             'elementType' => $template->elementType,
             'format' => $template->format,
             'filters' => $template->filters,
-            'settings' => $template->settings,
+            'settings' => $settings,
             'creatorId' => $creatorId,
             'fields' => array_map(static fn(ExportField $field): ExportField => new ExportField([
                 'fieldPath' => $field->fieldPath,
@@ -235,7 +332,8 @@ final class TemplateService extends Component
             ]), $template->getFieldsSorted()),
         ]);
 
-        $this->saveTemplate($duplicate);
+        // An outdated filter has to be fixed in the copy, it does not stop the copying.
+        $this->saveTemplate($duplicate, false);
 
         return $duplicate;
     }
@@ -259,12 +357,8 @@ final class TemplateService extends Component
     public function exportTemplateConfig(ExportTemplate $template): array
     {
         $settings = $template->settings;
-        if (is_array($settings['schedule'] ?? null)) {
-            unset($settings['schedule']['lastScheduledAt']);
-        } else {
-            unset($settings['schedule']);
-        }
-        unset($settings['delivery']);
+        // Addresses and secrets stay on this site.
+        unset($settings['delivery'], $settings['schedule']['notifyEmails'], $settings['schedule']['lastScheduledAt']);
 
         return [
             'template' => [
@@ -285,119 +379,117 @@ final class TemplateService extends Component
     }
 
     /**
+     * Builds a template from an exported one. Its schedule is turned off and it is not delivered
+     * anywhere, until someone on this site turns that on.
+     *
      * @param array<string, mixed> $payload
      */
     public function createTemplateFromImport(array $payload, ?int $creatorId = null): ExportTemplate
     {
         $config = is_array($payload['template'] ?? null) ? $payload['template'] : [];
         $settings = is_array($config['settings'] ?? null) ? $config['settings'] : [];
+        unset($settings['delivery']);
         if (is_array($settings['schedule'] ?? null)) {
-            unset($settings['schedule']['lastScheduledAt']);
-        } else {
-            unset($settings['schedule']);
+            $settings['schedule']['enabled'] = false;
         }
 
-        $template = new ExportTemplate([
-            'name' => trim((string)($config['name'] ?? '')),
-            'handle' => $this->generateHandle((string)($config['handle'] ?? $config['name'] ?? '')),
-            'elementType' => (string)($config['elementType'] ?? 'entries'),
-            'format' => (string)($config['format'] ?? 'csv'),
-            'filters' => is_array($config['filters'] ?? null) ? $config['filters'] : [],
-            'settings' => $settings,
-            'creatorId' => $creatorId,
-            'fields' => $this->hydrateFieldsFromRequest(is_array($config['fields'] ?? null) ? $config['fields'] : []),
-        ]);
-
-        return $template;
-    }
-
-    public function createTemplateFromRequest(array $payload, ?ExportTemplate $template = null, array $fieldPayload = []): ExportTemplate
-    {
-        $template ??= new ExportTemplate();
-        $existingSettings = $template->settings;
-        $settingsPayload = is_array($payload['settings'] ?? null) ? $payload['settings'] : [];
-        $filtersPayload = is_array($payload['filters'] ?? null) ? $payload['filters'] : [];
-        $schedulePayload = is_array($settingsPayload['schedule'] ?? null) ? $settingsPayload['schedule'] : [];
-        $deliveryPayload = is_array($settingsPayload['delivery'] ?? null) ? $settingsPayload['delivery'] : [];
-        $scheduleFrequency = in_array(($schedulePayload['frequency'] ?? 'daily'), ['hourly', 'daily', 'weekly'], true)
-            ? (string)($schedulePayload['frequency'] ?? 'daily')
-            : 'daily';
-        $template->name = trim((string)($payload['name'] ?? ''));
-        $requestedHandle = trim((string)($payload['handle'] ?? ''));
-        $template->handle = $this->generateHandle($requestedHandle !== '' ? $requestedHandle : $template->name);
-        $template->elementType = (string)($payload['elementType'] ?? 'entries');
-        $template->format = (string)($payload['format'] ?? 'csv');
-        $template->filters = $this->normalizeFilters($filtersPayload, $fieldPayload);
-        $template->settings = [
-            'queueThreshold' => (int)($settingsPayload['queueThreshold'] ?? 1000),
-            'retentionDays' => ExportRetentionHelper::normalizeDays($settingsPayload['retentionDays'] ?? null),
-            'schedule' => [
-                'enabled' => !empty($schedulePayload['enabled']),
-                'frequency' => $scheduleFrequency,
-                'hour' => max(0, min(23, (int)($schedulePayload['hour'] ?? 2))),
-                'minute' => max(0, min(59, (int)($schedulePayload['minute'] ?? 0))),
-                'weekdays' => $this->normalizeWeekdays($schedulePayload['weekdays'] ?? []),
-                'lastScheduledAt' => $existingSettings['schedule']['lastScheduledAt'] ?? null,
-            ],
-            'delivery' => [
-                'emailRecipients' => $this->normalizeStringList($deliveryPayload['emailRecipients'] ?? []),
-                'emailSubject' => trim((string)($deliveryPayload['emailSubject'] ?? '')),
-                'webhookUrl' => trim((string)($deliveryPayload['webhookUrl'] ?? '')),
-                'webhookSecret' => trim((string)($deliveryPayload['webhookSecret'] ?? '')),
-                'remoteVolumeUid' => trim((string)($deliveryPayload['remoteVolumeUid'] ?? '')),
-                'remoteSubpath' => trim((string)($deliveryPayload['remoteSubpath'] ?? '')),
-                'keepLocalCopy' => !array_key_exists('keepLocalCopy', $deliveryPayload) || (bool)$deliveryPayload['keepLocalCopy'],
-            ],
-        ];
-        $template->fields = $this->hydrateFieldsFromRequest($payload['fields'] ?? []);
+        $template = $this->createTemplateFromRequest(array_merge($config, ['settings' => $settings]));
+        $template->creatorId = $creatorId;
 
         return $template;
     }
 
     /**
-     * @param array<string, mixed> $filtersPayload
-     * @param array<string, mixed> $fieldPayload
+     * Fills a template with posted values. Whether they make sense together is checked when it is saved.
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function createTemplateFromRequest(array $payload, ?ExportTemplate $template = null): ExportTemplate
+    {
+        $template ??= new ExportTemplate();
+        $settings = is_array($payload['settings'] ?? null) ? $payload['settings'] : [];
+        $csv = is_array($settings['csv'] ?? null) ? $settings['csv'] : [];
+        $delivery = is_array($settings['delivery'] ?? null) ? $settings['delivery'] : [];
+        $schedule = is_array($settings['schedule'] ?? null) ? $settings['schedule'] : [];
+        $schedule['notifyEmails'] = $this->normalizeStringList($schedule['notifyEmails'] ?? []);
+        if (($schedule['frequency'] ?? '') !== 'hourly' && preg_match('/^(\d{1,2}):(\d{2})/', self::scalarString($schedule['time'] ?? ''), $time)) {
+            [, $schedule['hour'], $schedule['minute']] = $time;
+        }
+
+        $handle = self::scalarString($payload['handle'] ?? '');
+        $template->name = self::scalarString($payload['name'] ?? '');
+        $template->handle = $handle !== '' ? $this->generateHandle($handle) : '';
+        $template->elementType = self::scalarString($payload['elementType'] ?? 'entries');
+        $template->format = self::scalarString($payload['format'] ?? 'csv');
+        $template->filters = $this->normalizeFilters(is_array($payload['filters'] ?? null) ? $payload['filters'] : [], $template->elementType);
+        $template->settings = [
+            'queueThreshold' => max(0, (int)self::scalarString($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD)),
+            'retentionDays' => ExportRetentionHelper::normalizeDays($settings['retentionDays'] ?? null),
+            'csv' => [
+                'delimiter' => isset(CsvExportWriter::DELIMITERS[$csv['delimiter'] ?? '']) ? $csv['delimiter'] : 'comma',
+                'bom' => !empty($csv['bom']),
+            ],
+            'schedule' => array_merge((new ScheduleService())->normalizeSettings(['schedule' => $schedule]), [
+                'weekdays' => array_values(array_intersect(ScheduleService::WEEKDAYS, is_array($schedule['weekdays'] ?? null) ? $schedule['weekdays'] : [])),
+            ]),
+            'delivery' => [
+                'emailRecipients' => $this->normalizeStringList($delivery['emailRecipients'] ?? []),
+                'emailSubject' => self::scalarString($delivery['emailSubject'] ?? ''),
+                'webhookUrl' => self::scalarString($delivery['webhookUrl'] ?? ''),
+                'webhookSecret' => self::scalarString($delivery['webhookSecret'] ?? ''),
+                'remoteVolumeUid' => self::scalarString($delivery['remoteVolumeUid'] ?? ''),
+                'remoteSubpath' => self::scalarString($delivery['remoteSubpath'] ?? ''),
+                'keepLocalCopy' => !array_key_exists('keepLocalCopy', $delivery) || (bool)$delivery['keepLocalCopy'],
+            ],
+        ];
+        $template->fields = $this->hydrateFieldsFromRequest(is_array($payload['fields'] ?? null) ? $payload['fields'] : []);
+
+        return $template;
+    }
+
+    /**
+     * Brings the filters in one shape, without dropping any that turn out to be invalid.
+     *
+     * @param array<string, mixed> $filters
      * @return array<string, mixed>
      */
-    private function normalizeFilters(array $filtersPayload, array $fieldPayload): array
+    private function normalizeFilters(array $filters, string $elementType): array
     {
-        $advancedPlan = FilterSpecMapper::toPlan(
-            $filtersPayload,
-            is_array($fieldPayload['filterableFields'] ?? null) ? $fieldPayload['filterableFields'] : [],
-            is_array($fieldPayload['relationFields'] ?? null) ? $fieldPayload['relationFields'] : [],
-            is_array($fieldPayload['statuses'] ?? null) ? $fieldPayload['statuses'] : [],
-            (bool)($fieldPayload['supportsStatusFilter'] ?? false),
-            (bool)($fieldPayload['supportsKeywordFilter'] ?? false)
-        );
+        $rows = static fn(string $key): array => array_values(array_filter(
+            is_array($filters[$key] ?? null) ? $filters[$key] : [],
+            static fn(mixed $row): bool => is_array($row) && self::scalarString($row['field'] ?? '') !== ''
+        ));
 
         return [
-            'sectionUid' => $filtersPayload['sectionUid'] ?? null,
-            'siteUid' => $filtersPayload['siteUid'] ?? null,
-            'formId' => $this->normalizeIntegerInput($filtersPayload['formId'] ?? null),
-            'dateFrom' => DateFilterHelper::normalizeDateInput($filtersPayload['dateFrom'] ?? null),
-            'dateTo' => DateFilterHelper::normalizeDateInput($filtersPayload['dateTo'] ?? null),
-            'completedOnly' => !empty($fieldPayload['supportsCompletedFilter'])
-                && is_scalar($filtersPayload['completedOnly'] ?? null)
-                && filter_var($filtersPayload['completedOnly'], FILTER_VALIDATE_BOOLEAN),
-            'statuses' => $advancedPlan['statuses'],
-            'keyword' => $advancedPlan['keyword'],
-            'fieldConditions' => array_map(static fn(array $condition): array => [
-                'field' => $condition['field'],
-                'operator' => $condition['operator'],
-                'value' => $condition['value'],
-            ], $advancedPlan['fieldConditions']),
-            'relations' => $advancedPlan['relations'],
+            'sourceUid' => self::scalarString($filters['sourceUid'] ?? $filters['sectionUid'] ?? '') ?: null,
+            'siteUid' => self::scalarString($filters['siteUid'] ?? '') ?: null,
+            'formId' => $this->normalizeIntegerInput($filters['formId'] ?? null),
+            'dateField' => self::scalarString($filters['dateField'] ?? '') ?: null,
+            'dateRange' => DateFilterHelper::normalizeRange($filters),
+            'dateFrom' => DateFilterHelper::normalizeDateInput($filters['dateFrom'] ?? null),
+            'dateTo' => DateFilterHelper::normalizeDateInput($filters['dateTo'] ?? null),
+            'completedOnly' => $elementType === 'orders' && filter_var(self::scalarString($filters['completedOnly'] ?? ''), FILTER_VALIDATE_BOOLEAN),
+            'statuses' => $this->normalizeStringList(is_array($filters['statuses'] ?? null) ? $filters['statuses'] : []),
+            'keyword' => self::scalarString($filters['keyword'] ?? ''),
+            'fieldConditions' => array_map(static function(array $row): array {
+                $operator = self::scalarString($row['operator'] ?? '');
+
+                return [
+                    'field' => self::scalarString($row['field']),
+                    'operator' => $operator,
+                    'value' => AdvancedFilterHelper::needsValue($operator) ? self::scalarString($row['value'] ?? '') : '',
+                ];
+            }, $rows('fieldConditions')),
+            'relations' => array_map(static fn(array $row): array => [
+                'field' => self::scalarString($row['field']),
+                'targetIds' => FilterSpecMapper::normalizeTargetIds($row['targetIds'] ?? []),
+            ], $rows('relations')),
         ];
     }
 
-    public function touchLastRun(int $templateId, string $timestamp): void
+    private static function scalarString(mixed $value): string
     {
-        ExportTemplateRecord::updateAll(['lastRunAt' => $timestamp], ['id' => $templateId]);
-    }
-
-    public function updateTemplateSettings(int $templateId, array $settings): void
-    {
-        ExportTemplateRecord::updateAll(['settingsJson' => $settings], ['id' => $templateId]);
+        return is_scalar($value) ? trim((string)$value) : '';
     }
 
     /**
@@ -408,15 +500,15 @@ final class TemplateService extends Component
     {
         $models = [];
 
-        foreach ($fields as $index => $field) {
-            $fieldPath = trim((string)($field['fieldPath'] ?? ''));
+        foreach (array_values($fields) as $index => $field) {
+            $fieldPath = is_array($field) ? self::scalarString($field['fieldPath'] ?? '') : '';
             if ($fieldPath === '') {
                 continue;
             }
 
             $pathSegments = explode('.', $fieldPath);
             $defaultColumnLabel = (string)(end($pathSegments) ?: $fieldPath);
-            $columnLabel = trim((string)($field['columnLabel'] ?? ''));
+            $columnLabel = self::scalarString($field['columnLabel'] ?? '');
 
             $models[] = new ExportField([
                 'fieldPath' => $fieldPath,
@@ -432,7 +524,7 @@ final class TemplateService extends Component
     }
 
     /**
-     * @return array{separator?:string,decimalPlaces?:int,warnWhenBlank?:bool}
+     * @return array{separator?:string,decimalPlaces?:int,warnWhenBlank?:bool,dateFormat?:string}
      */
     private function normalizeFieldSettings(mixed $settings): array
     {
@@ -460,29 +552,12 @@ final class TemplateService extends Component
             }
         }
 
+        $dateFormat = $settings['dateFormat'] ?? null;
+        if (is_string($dateFormat) && isset(FieldValueHelper::DATE_FORMATS[$dateFormat]) && $dateFormat !== FieldValueHelper::DATE_FORMAT) {
+            $normalized['dateFormat'] = $dateFormat;
+        }
+
         return $normalized;
-    }
-
-    private function isQueueThresholdAllowed(array $settings): bool
-    {
-        return (int)($settings['queueThreshold'] ?? self::STANDARD_QUEUE_THRESHOLD) === self::STANDARD_QUEUE_THRESHOLD;
-    }
-
-    private function usesScheduling(array $settings): bool
-    {
-        return !empty($settings['schedule']['enabled']);
-    }
-
-    private function usesDelivery(array $settings): bool
-    {
-        $delivery = is_array($settings['delivery'] ?? null) ? $settings['delivery'] : [];
-
-        return trim((string)($delivery['webhookUrl'] ?? '')) !== ''
-            || trim((string)($delivery['remoteVolumeUid'] ?? '')) !== ''
-            || trim((string)($delivery['remoteSubpath'] ?? '')) !== ''
-            || trim((string)($delivery['emailSubject'] ?? '')) !== ''
-            || trim((string)($delivery['webhookSecret'] ?? '')) !== ''
-            || array_filter(is_array($delivery['emailRecipients'] ?? null) ? $delivery['emailRecipients'] : []);
     }
 
     private function buildTemplateModel(ExportTemplateRecord $record, bool $includeFields = true): ExportTemplate
@@ -497,7 +572,8 @@ final class TemplateService extends Component
             'filters' => is_array($record->filtersJson) ? $record->filtersJson : [],
             'settings' => is_array($record->settingsJson) ? $record->settingsJson : [],
             'creatorId' => $record->creatorId !== null ? (int)$record->creatorId : null,
-            'lastRunAt' => $record->lastRunAt,
+            'lastRunAt' => self::toDateTime($record->lastRunAt),
+            'lastScheduledSlot' => self::toDateTime($record->lastScheduledSlot),
         ]);
 
         if ($includeFields) {
@@ -530,41 +606,38 @@ final class TemplateService extends Component
             'status' => $record->status,
             'format' => $record->format,
             'rowCount' => $record->rowCount !== null ? (int)$record->rowCount : null,
+            'totalRows' => $record->totalRows !== null ? (int)$record->totalRows : null,
             'filePath' => $record->filePath,
             'fileName' => $record->fileName,
             'fileMimeType' => $record->fileMimeType,
             'storageType' => $record->storageType,
-            'startedAt' => $this->normalizeDateTimeValue($record->startedAt),
-            'finishedAt' => $this->normalizeDateTimeValue($record->finishedAt),
+            'startedAt' => self::toDateTime($record->startedAt),
+            'finishedAt' => self::toDateTime($record->finishedAt),
             'triggeredByUserId' => $record->triggeredByUserId !== null ? (int)$record->triggeredByUserId : null,
             'errorMessage' => $record->errorMessage,
             'templateSnapshot' => is_array($record->templateSnapshotJson) ? $record->templateSnapshotJson : [],
             'deliveryKey' => $record->deliveryKey,
-            'dateCreated' => $this->normalizeDateTimeValue($record->dateCreated),
-            'dateUpdated' => $this->normalizeDateTimeValue($record->dateUpdated),
+            'dateCreated' => self::toDateTime($record->dateCreated),
+            'dateUpdated' => self::toDateTime($record->dateUpdated),
         ]);
     }
 
     private function generateHandle(string $value): string
     {
-        $handle = preg_replace('/[^a-zA-Z0-9_\\-]+/', '-', strtolower(trim($value))) ?: 'export-template';
+        $handle = trim((string)preg_replace('/[^a-zA-Z0-9_\\-]+/', '-', strtolower(StringHelper::toAscii(trim($value), 'en'))), '-');
 
-        return trim($handle, '-');
+        return match (true) {
+            $handle === '' => 'export',
+            // A handle has to start with a letter.
+            !ctype_alpha($handle[0]) => 'export-' . ltrim($handle, '_-'),
+            default => $handle,
+        };
     }
 
-    private function normalizeDateTimeValue(mixed $value): ?string
+    /** The database holds UTC, the control panel shows the time zone of the site. */
+    private static function toDateTime(mixed $value): ?\DateTime
     {
-        if ($value instanceof DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-
-        if (is_string($value)) {
-            $value = trim($value);
-
-            return $value !== '' ? $value : null;
-        }
-
-        return null;
+        return DateTimeHelper::toDateTime($value) ?: null;
     }
 
     private function normalizeIntegerInput(mixed $value): ?int
@@ -581,24 +654,11 @@ final class TemplateService extends Component
      */
     private function normalizeStringList(mixed $value): array
     {
-        $values = is_array($value)
-            ? $value
-            : (preg_split('/[\r\n,]+/', trim((string)$value)) ?: []);
+        $values = is_array($value) ? $value : (preg_split('/[\r\n,;]+/', (string)$value) ?: []);
 
-        return array_values(array_filter(array_map(
-            static fn(mixed $item): string => trim((string)$item),
-            $values
-        ), static fn(string $item): bool => $item !== ''));
-    }
-
-    /**
-     * @return string[]
-     */
-    private function normalizeWeekdays(mixed $value): array
-    {
-        return array_values(array_filter(array_map(
-            static fn(mixed $item): string => strtolower(trim((string)$item)),
-            is_array($value) ? $value : []
-        ), static fn(string $item): bool => in_array($item, ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], true)));
+        return array_values(array_unique(array_filter(
+            array_map(self::scalarString(...), $values),
+            static fn(string $item): bool => $item !== ''
+        )));
     }
 }

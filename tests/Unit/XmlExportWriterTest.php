@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\Tests\Unit;
 
 use DOMDocument;
-use Luremo\DataExportBuilder\services\XmlExportWriter;
+use Luremo\DataExportBuilder\writers\XmlExportWriter;
 use PHPUnit\Framework\TestCase;
 
 final class XmlExportWriterTest extends TestCase
@@ -28,7 +28,7 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->open();
         $writer->close();
 
@@ -42,9 +42,9 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['order_number', 'customer']);
         $writer->open();
-        $writer->writeRow(['order_number' => '1001', 'customer' => 'Ada Lovelace']);
+        $writer->writeRow(['1001', 'Ada Lovelace']);
         $writer->close();
 
         $document = $this->parse($path);
@@ -58,9 +58,9 @@ final class XmlExportWriterTest extends TestCase
     public function testOutputMatchesCraftNativeXmlShape(): void
     {
         $path = $this->tempFile();
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['title', 'enabled']);
         $writer->open();
-        $writer->writeRow(['title' => 'A & B', 'enabled' => 'true']);
+        $writer->writeRow(['A & B', 'true']);
         $writer->close();
 
         $document = $this->parse($path);
@@ -76,11 +76,11 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'orders');
+        $writer = new XmlExportWriter($path, 'orders', ['id']);
         $writer->open();
-        $writer->writeRow(['id' => '1']);
-        $writer->writeRow(['id' => '2']);
-        $writer->writeRow(['id' => '3']);
+        $writer->writeRow(['1']);
+        $writer->writeRow(['2']);
+        $writer->writeRow(['3']);
         $writer->close();
 
         $document = $this->parse($path);
@@ -96,9 +96,9 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'catalog-feed');
+        $writer = new XmlExportWriter($path, 'catalog-feed', ['sku']);
         $writer->open();
-        $writer->writeRow(['sku' => 'A-1']);
+        $writer->writeRow(['A-1']);
         $writer->close();
 
         $document = $this->parse($path);
@@ -112,9 +112,9 @@ final class XmlExportWriterTest extends TestCase
         $path = $this->tempFile();
         $value = 'a & b < c > "d" \'e\' — Größe ✓';
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['note']);
         $writer->open();
-        $writer->writeRow(['note' => $value]);
+        $writer->writeRow([$value]);
         $writer->close();
 
         $document = $this->parse($path);
@@ -126,9 +126,9 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['note']);
         $writer->open();
-        $writer->writeRow(['note' => "before\x00\x08\x0B\x1Fafter\tok\n"]);
+        $writer->writeRow(["before\x00\x08\x0B\x1Fafter\tok\n"]);
         $writer->close();
 
         $document = $this->parse($path);
@@ -139,9 +139,9 @@ final class XmlExportWriterTest extends TestCase
     public function testInvalidFieldNamesUseNativeItemFallback(): void
     {
         $path = $this->tempFile();
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['Order Number']);
         $writer->open();
-        $writer->writeRow(['Order Number' => '1001']);
+        $writer->writeRow(['1001']);
         $writer->close();
 
         $document = $this->parse($path);
@@ -154,9 +154,9 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->open();
-        $writer->writeRow(['id' => '1']);
+        $writer->writeRow(['1']);
 
         self::assertFileExists($path);
 
@@ -169,7 +169,7 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->open();
         $writer->close();
         $writer->abort();
@@ -182,18 +182,18 @@ final class XmlExportWriterTest extends TestCase
         // Lifecycle guard: writing without open() must fail loudly instead of
         // silently dropping rows — a caller bug should never yield an export
         // that looks successful but is missing data.
-        $writer = new XmlExportWriter($this->tempFile(), 'entries');
+        $writer = new XmlExportWriter($this->tempFile(), 'entries', ['id']);
 
         $this->expectException(\yii\base\Exception::class);
         $this->expectExceptionMessage('XML writer is not open.');
-        $writer->writeRow(['id' => '1']);
+        $writer->writeRow(['1']);
     }
 
     public function testCloseBeforeOpenThrows(): void
     {
         // Same guard on close(): closing an unopened writer is a caller bug,
         // not a no-op, so it must not report success.
-        $writer = new XmlExportWriter($this->tempFile(), 'entries');
+        $writer = new XmlExportWriter($this->tempFile(), 'entries', ['id']);
 
         $this->expectException(\yii\base\Exception::class);
         $this->expectExceptionMessage('XML writer is not open.');
@@ -208,7 +208,7 @@ final class XmlExportWriterTest extends TestCase
         $path = $this->tempFile();
         file_put_contents($path, 'stale partial content');
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->abort();
 
         self::assertFileDoesNotExist($path);
@@ -219,7 +219,7 @@ final class XmlExportWriterTest extends TestCase
         // The openUri failure branch decides whether a bad export path is a
         // loud failed run or a silent bad state — it must throw.
         $path = sys_get_temp_dir() . '/deb-missing-' . uniqid('', true) . '/out.xml';
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
 
         $this->expectException(\yii\base\Exception::class);
         $this->expectExceptionMessage('Could not open export file');
@@ -236,9 +236,9 @@ final class XmlExportWriterTest extends TestCase
         $path = $dir . '/out.xml';
         $this->tempFiles[] = $path;
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->open();
-        $writer->writeRow(['id' => '1']);
+        $writer->writeRow(['1']);
         $writer->close();
 
         self::assertFileExists($path);
@@ -252,11 +252,11 @@ final class XmlExportWriterTest extends TestCase
     {
         $path = $this->tempFile();
 
-        $writer = new XmlExportWriter($path, 'entries');
+        $writer = new XmlExportWriter($path, 'entries', ['id']);
         $writer->open();
-        $writer->writeRow(['id' => '1']);
+        $writer->writeRow(['1']);
         $writer->flush();
-        $writer->writeRow(['id' => '2']);
+        $writer->writeRow(['2']);
         $writer->flush();
         $writer->close();
 

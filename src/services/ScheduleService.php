@@ -7,7 +7,6 @@ namespace Luremo\DataExportBuilder\services;
 use Craft;
 use craft\base\Component;
 use craft\helpers\Db;
-use DateInterval;
 use DateTimeImmutable;
 use DateTimeZone;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
@@ -17,223 +16,148 @@ use Luremo\DataExportBuilder\records\ExportTemplateRecord;
 
 final class ScheduleService extends Component
 {
+    public const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    private const FREQUENCIES = ['hourly', 'daily', 'weekly', 'monthly'];
+
+    /** Cron may be a little late before the control panel says that it is not running. */
+    private const OVERDUE_AFTER = '-15 minutes';
+
     /**
-     * @return array{enabled:bool,frequency:string,hour:int,minute:int,weekdays:array<int,string>,lastScheduledAt:?string}
+     * @return array{enabled:bool,frequency:string,hour:int,minute:int,weekdays:array<int,string>,monthDay:int,notifyEmails:array<int,string>}
      */
     public function normalizeSettings(array $settings): array
     {
         $schedule = is_array($settings['schedule'] ?? null) ? $settings['schedule'] : [];
-        $frequency = in_array(($schedule['frequency'] ?? 'daily'), ['hourly', 'daily', 'weekly'], true)
-            ? (string)($schedule['frequency'] ?? 'daily')
-            : 'daily';
-        $weekdays = array_values(array_filter(array_map(
-            static fn(mixed $value): string => strtolower(trim((string)$value)),
-            is_array($schedule['weekdays'] ?? null) ? $schedule['weekdays'] : []
-        ), static fn(string $value): bool => in_array($value, ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], true)));
+        $weekdays = is_array($schedule['weekdays'] ?? null) ? $schedule['weekdays'] : [];
 
         return [
             'enabled' => (bool)($schedule['enabled'] ?? false),
-            'frequency' => $frequency,
+            'frequency' => in_array($schedule['frequency'] ?? null, self::FREQUENCIES, true) ? $schedule['frequency'] : 'daily',
             'hour' => max(0, min(23, (int)($schedule['hour'] ?? 2))),
             'minute' => max(0, min(59, (int)($schedule['minute'] ?? 0))),
-            'weekdays' => $weekdays,
-            'lastScheduledAt' => ($schedule['lastScheduledAt'] ?? null) ?: null,
+            'weekdays' => array_values(array_intersect(self::WEEKDAYS, $weekdays)) ?: ['mon'],
+            'monthDay' => max(1, min(31, (int)($schedule['monthDay'] ?? 1))),
+            'notifyEmails' => array_values(array_filter(
+                is_array($schedule['notifyEmails'] ?? null) ? $schedule['notifyEmails'] : [],
+                static fn(mixed $email): bool => is_string($email) && $email !== ''
+            )),
         ];
     }
 
     public function isDue(ExportTemplate $template, ?DateTimeImmutable $now = null): bool
     {
-        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
+        $settings = $this->activeSettings($template);
+        if ($settings === null) {
             return false;
         }
 
-        $settings = $this->normalizeSettings($template->settings);
-        if (!$settings['enabled']) {
-            return false;
-        }
+        $slot = $this->findSlot($settings, $now ?? $this->now(), false);
 
-        $now ??= new DateTimeImmutable('now', $this->timeZone());
-        $latestSlot = $this->latestRunSlot($settings, $now);
-        if ($latestSlot === null || $latestSlot > $now) {
-            return false;
-        }
+        return $template->lastScheduledSlot === null || $template->lastScheduledSlot < $slot;
+    }
 
-        $lastScheduledAt = $settings['lastScheduledAt'] !== null
-            ? new DateTimeImmutable($settings['lastScheduledAt'], $this->timeZone())
-            : null;
-
-        return $lastScheduledAt === null || $lastScheduledAt < $latestSlot;
+    /**
+     * Whether a scheduled moment passed without a run, which means that cron does not call the scheduler.
+     */
+    public function isOverdue(ExportTemplate $template): bool
+    {
+        return $template->lastScheduledSlot !== null && $this->isDue($template, $this->now()->modify(self::OVERDUE_AFTER));
     }
 
     public function getNextRunDate(ExportTemplate $template, ?DateTimeImmutable $from = null): ?DateTimeImmutable
     {
-        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
-            return null;
-        }
+        $settings = $this->activeSettings($template);
 
-        $settings = $this->normalizeSettings($template->settings);
-        if (!$settings['enabled']) {
-            return null;
-        }
-
-        $from ??= new DateTimeImmutable('now', $this->timeZone());
-
-        return match ($settings['frequency']) {
-            'hourly' => $this->nextHourlyRun($settings['minute'], $from),
-            'weekly' => $this->nextWeeklyRun($settings['weekdays'], $settings['hour'], $settings['minute'], $from),
-            default => $this->nextDailyRun($settings['hour'], $settings['minute'], $from),
-        };
+        return $settings !== null ? $this->findSlot($settings, $from ?? $this->now(), true) : null;
     }
 
-    public function enqueueDueScheduledTemplates(): int
+    /**
+     * Queues every export that is due. One export that cannot be queued does not hold up the others.
+     *
+     * @return array{queued:int,failed:int}
+     */
+    public function enqueueDueScheduledTemplates(): array
     {
-        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
-            return 0;
-        }
+        $result = ['queued' => 0, 'failed' => 0];
 
-        $count = 0;
-
-        foreach (Plugin::$plugin->get('templates')->getAllTemplates() as $template) {
+        foreach (Plugin::$plugin->get('templates')->getAllTemplates(includeFields: true) as $template) {
             if (!$this->isDue($template)) {
                 continue;
             }
 
-            $transaction = Craft::$app->getDb()->beginTransaction();
-            try {
-                if (!$this->claimLatestSlot($template)) {
-                    $transaction->rollBack();
-                    continue;
-                }
-
-                Plugin::$plugin->get('exports')->runTemplate($template, null, true);
-                $this->markScheduled($template);
-                $transaction->commit();
-            } catch (\Throwable $exception) {
-                $transaction->rollBack();
-
-                throw $exception;
+            // No transaction: a fast queue worker would look for a run that is not there yet.
+            if (!$this->claimLatestSlot($template)) {
+                continue;
             }
-            $count++;
+
+            try {
+                Plugin::$plugin->get('exports')->runTemplate($template, null, true);
+                $result['queued']++;
+            } catch (\Throwable $exception) {
+                Craft::error($exception, 'data-export-builder');
+                $result['failed']++;
+                // Give the moment back, so that the next call tries again.
+                ExportTemplateRecord::updateAll(
+                    ['lastScheduledSlot' => $template->lastScheduledSlot !== null ? Db::prepareDateForDb($template->lastScheduledSlot) : null],
+                    ['id' => $template->id]
+                );
+            }
         }
 
-        return $count;
+        return $result;
     }
 
-    public function markScheduled(ExportTemplate $template, ?DateTimeImmutable $at = null): void
-    {
-        if (!$template->id) {
-            return;
-        }
-
-        $at ??= new DateTimeImmutable('now', $this->timeZone());
-        $settings = $template->settings;
-        $settings['schedule'] = array_merge(
-            $this->normalizeSettings($settings),
-            ['lastScheduledAt' => $at->format(DATE_ATOM)]
-        );
-
-        Plugin::$plugin->get('templates')->updateTemplateSettings($template->id, $settings);
-        ExportTemplateRecord::updateAll([
-            'lastScheduledSlot' => Db::prepareDateForDb($at->setTimezone(new DateTimeZone('UTC'))),
-        ], ['id' => $template->id]);
-    }
-
+    /** Only one of two schedulers that run at the same time gets the slot. */
     private function claimLatestSlot(ExportTemplate $template): bool
     {
-        if (!$template->id) {
-            return false;
-        }
-
-        $settings = $this->normalizeSettings($template->settings);
-        $slot = $this->latestRunSlot($settings, new DateTimeImmutable('now', $this->timeZone()));
-        if ($slot === null) {
-            return false;
-        }
-
-        $slotValue = Db::prepareDateForDb($slot->setTimezone(new DateTimeZone('UTC')));
+        $slot = Db::prepareDateForDb($this->findSlot($this->normalizeSettings($template->settings), $this->now(), false));
 
         return ExportTemplateRecord::updateAll(
-            ['lastScheduledSlot' => $slotValue],
-            ['and', ['id' => $template->id], ['or', ['lastScheduledSlot' => null], ['<', 'lastScheduledSlot', $slotValue]]]
+            ['lastScheduledSlot' => $slot],
+            ['and', ['id' => $template->id], ['or', ['lastScheduledSlot' => null], ['<', 'lastScheduledSlot', $slot]]]
         ) === 1;
     }
 
-    private function latestRunSlot(array $settings, DateTimeImmutable $now): ?DateTimeImmutable
+    private function activeSettings(ExportTemplate $template): ?array
+    {
+        $settings = $this->normalizeSettings($template->settings);
+
+        return $settings['enabled'] && CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES) ? $settings : null;
+    }
+
+    /**
+     * Finds the first scheduled moment after $from, or the last one up to and including it.
+     */
+    private function findSlot(array $settings, DateTimeImmutable $from, bool $next): DateTimeImmutable
+    {
+        $hourly = $settings['frequency'] === 'hourly';
+        $step = ($next ? '+1 ' : '-1 ') . ($hourly ? 'hour' : 'day');
+
+        // Noon exists on every day, also when the clock changes.
+        $cursor = $hourly ? $from : $from->setTime(12, 0);
+
+        while (true) {
+            $slot = $cursor->setTime($hourly ? (int)$cursor->format('G') : $settings['hour'], $settings['minute']);
+            if (($next ? $slot > $from : $slot <= $from) && $this->isScheduledDay($settings, $slot)) {
+                return $slot;
+            }
+
+            $cursor = $cursor->modify($step);
+        }
+    }
+
+    private function isScheduledDay(array $settings, DateTimeImmutable $date): bool
     {
         return match ($settings['frequency']) {
-            'hourly' => $this->latestHourlyRun($settings['minute'], $now),
-            'weekly' => $this->latestWeeklyRun($settings['weekdays'], $settings['hour'], $settings['minute'], $now),
-            default => $this->latestDailyRun($settings['hour'], $settings['minute'], $now),
+            'weekly' => in_array(strtolower($date->format('D')), $settings['weekdays'], true),
+            // Day 31 means the last day in a shorter month.
+            'monthly' => (int)$date->format('j') === min($settings['monthDay'], (int)$date->format('t')),
+            default => true,
         };
     }
 
-    private function latestHourlyRun(int $minute, DateTimeImmutable $now): DateTimeImmutable
+    private function now(): DateTimeImmutable
     {
-        $candidate = $now->setTime((int)$now->format('H'), $minute, 0);
-
-        return $candidate > $now ? $candidate->sub(new DateInterval('PT1H')) : $candidate;
-    }
-
-    private function latestDailyRun(int $hour, int $minute, DateTimeImmutable $now): DateTimeImmutable
-    {
-        $candidate = $now->setTime($hour, $minute, 0);
-
-        return $candidate > $now ? $candidate->sub(new DateInterval('P1D')) : $candidate;
-    }
-
-    private function latestWeeklyRun(array $weekdays, int $hour, int $minute, DateTimeImmutable $now): ?DateTimeImmutable
-    {
-        $weekdays = $weekdays !== [] ? $weekdays : [$this->weekdayToken($now)];
-
-        for ($daysBack = 0; $daysBack <= 7; $daysBack++) {
-            $candidate = $now->sub(new DateInterval(sprintf('P%dD', $daysBack)))->setTime($hour, $minute, 0);
-
-            if (in_array($this->weekdayToken($candidate), $weekdays, true) && $candidate <= $now) {
-                return $candidate;
-            }
-        }
-
-        return null;
-    }
-
-    private function nextHourlyRun(int $minute, DateTimeImmutable $from): DateTimeImmutable
-    {
-        $candidate = $from->setTime((int)$from->format('H'), $minute, 0);
-
-        return $candidate <= $from ? $candidate->add(new DateInterval('PT1H')) : $candidate;
-    }
-
-    private function nextDailyRun(int $hour, int $minute, DateTimeImmutable $from): DateTimeImmutable
-    {
-        $candidate = $from->setTime($hour, $minute, 0);
-
-        return $candidate <= $from ? $candidate->add(new DateInterval('P1D')) : $candidate;
-    }
-
-    private function nextWeeklyRun(array $weekdays, int $hour, int $minute, DateTimeImmutable $from): DateTimeImmutable
-    {
-        $weekdays = $weekdays !== [] ? $weekdays : [$this->weekdayToken($from)];
-
-        for ($daysAhead = 0; $daysAhead <= 7; $daysAhead++) {
-            $candidate = $from->add(new DateInterval(sprintf('P%dD', $daysAhead)))->setTime($hour, $minute, 0);
-
-            if (in_array($this->weekdayToken($candidate), $weekdays, true) && $candidate > $from) {
-                return $candidate;
-            }
-        }
-
-        return $from->add(new DateInterval('P7D'))->setTime($hour, $minute, 0);
-    }
-
-    private function weekdayToken(DateTimeImmutable $date): string
-    {
-        return strtolower(substr($date->format('D'), 0, 3));
-    }
-
-    private function timeZone(): DateTimeZone
-    {
-        $timeZone = Craft::$app?->getTimeZone();
-
-        return new DateTimeZone($timeZone ?: date_default_timezone_get());
+        return new DateTimeImmutable('now', new DateTimeZone(Craft::$app?->getTimeZone() ?: date_default_timezone_get()));
     }
 }

@@ -1,867 +1,689 @@
-(function () {
-    function initEditorTabs() {
-        const tabRoots = Array.from(document.querySelectorAll('[data-editor-tabs]'));
+/* global Craft, Garnish, $ */
+(() => {
+  'use strict';
 
-        tabRoots.forEach(function (root) {
-            const triggers = Array.from(root.querySelectorAll('[data-editor-tab-trigger]'));
-            const hiddenInput = document.querySelector('#editorTab');
+  const t = (message, params) => Craft.t('data-export-builder', message, params);
 
-            function setActiveTab(tabName) {
-                const availableTabs = triggers.map((trigger) => trigger.dataset.editorTabTrigger);
-                const nextTab = availableTabs.includes(tabName) ? tabName : (availableTabs[0] || 'setup');
-
-                triggers.forEach(function (trigger) {
-                    const isActive = trigger.dataset.editorTabTrigger === nextTab;
-                    trigger.classList.toggle('is-active', isActive);
-                    trigger.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-                });
-
-                document.querySelectorAll('[data-editor-tab-panel]').forEach(function (panel) {
-                    const isActive = panel.dataset.editorTabPanel === nextTab;
-                    panel.classList.toggle('hidden', !isActive);
-                });
-
-                if (hiddenInput) {
-                    hiddenInput.value = nextTab;
-                }
-            }
-
-            setActiveTab(hiddenInput?.value || 'setup');
-
-            triggers.forEach(function (trigger) {
-                trigger.addEventListener('click', function () {
-                    setActiveTab(trigger.dataset.editorTabTrigger || 'setup');
-                });
-            });
-        });
+  /** Makes an element. Text always goes in as text, never as HTML. */
+  const el = (tag, attributes = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attributes)) {
+      if (name === 'on') {
+        Object.entries(value).forEach(([event, handler]) => node.addEventListener(event, handler));
+      } else if (value === true) {
+        node.setAttribute(name, '');
+      } else if (value !== false && value !== null && value !== undefined) {
+        node.setAttribute(name, value);
+      }
     }
+    node.append(...children.filter((child) => child !== null));
+    return node;
+  };
 
-    function initSettingsConditionals() {
-        const root = document.querySelector('[data-deb-settings]');
-        if (!root) {
-            return;
-        }
-
-        const scheduleEnabled = root.querySelector('#scheduleEnabled');
-        const scheduleFrequency = root.querySelector('#scheduleFrequency');
-        const emailRecipients = root.querySelector('#emailRecipients');
-        const webhookUrl = root.querySelector('#webhookUrl');
-        const remoteVolumeUid = root.querySelector('#remoteVolumeUid');
-
-        function getState() {
-            const frequency = scheduleFrequency ? scheduleFrequency.value : 'daily';
-
-            return {
-                scheduleEnabled: !!scheduleEnabled?.checked,
-                scheduleIsWeekly: frequency === 'weekly',
-                scheduleUsesHour: frequency !== 'hourly',
-                hasEmailRecipients: !!emailRecipients?.value.trim(),
-                hasWebhookUrl: !!webhookUrl?.value.trim(),
-                hasRemoteVolume: !!remoteVolumeUid?.value.trim()
-            };
-        }
-
-        function update() {
-            const state = getState();
-
-            root.querySelectorAll('[data-settings-conditional]').forEach(function (element) {
-                const requirements = (element.dataset.settingsConditional || '')
-                    .split(',')
-                    .map(function (value) {
-                        return value.trim();
-                    })
-                    .filter(Boolean);
-
-                const isVisible = requirements.every(function (requirement) {
-                    return !!state[requirement];
-                });
-
-                element.classList.toggle('hidden', !isVisible);
-            });
-        }
-
-        [scheduleEnabled, scheduleFrequency, emailRecipients, webhookUrl, remoteVolumeUid].forEach(function (field) {
-            if (!field) {
-                return;
-            }
-
-            field.addEventListener('change', update);
-            if (field.tagName === 'TEXTAREA' || field.tagName === 'INPUT') {
-                field.addEventListener('input', update);
-            }
-        });
-
-        update();
+  const select = (name, options, value, attributes = {}) => {
+    // Keep a value that is gone in sight. Quietly choosing another one would change the export.
+    if (value && !options.some((option) => option.value === value)) {
+      options = [{ value, label: `${value} (?)` }, ...options];
     }
-
-    function parseJson(value, fallback) {
-        try {
-            return JSON.parse(value || '');
-        } catch (error) {
-            return fallback;
-        }
+    const input = el('select', { name, ...attributes }, ...options.map((option) => el('option', { value: option.value }, option.label)));
+    input.value = value;
+    if (input.selectedIndex < 0) {
+      input.selectedIndex = 0;
     }
+    return { input, wrapper: el('div', { class: 'select' }, input) };
+  };
 
-    function escapeHtml(value) {
-        return String(value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
-    }
+  const errorMessage = (error) => error?.response?.data?.message;
 
-    function compareGroups(a, b) {
-        if (a === 'Matrix' && b !== 'Matrix') {
-            return 1;
-        }
+  /* Running an export and waiting for it */
 
-        if (b === 'Matrix' && a !== 'Matrix') {
-            return -1;
-        }
+  const waiting = new Set();
 
-        return a.localeCompare(b);
-    }
-
-    function renderPresets(root) {
-        const presets = Array.isArray(root._payload?.presets) ? root._payload.presets : [];
-        const target = root.querySelector('[data-preset-list]');
-        if (!target) {
-            return;
-        }
-
-        if (!presets.length) {
-            target.classList.add('hidden');
-            target.innerHTML = '';
-            return;
-        }
-
-        target.classList.remove('hidden');
-        target.innerHTML = presets.map(function (preset, index) {
-            return '<button type="button" class="btn small" data-apply-preset="' + String(index) + '">' + escapeHtml(preset.label) + '</button>';
-        }).join('');
-    }
-
-    function getSelectedRows(root) {
-        return Array.from(root.querySelectorAll('[data-selected-row]'));
-    }
-
-    function getSelectedPaths(root) {
-        return getSelectedRows(root).map((row) => row.dataset.fieldPath);
-    }
-
-    function clearDragState(root) {
-        getSelectedRows(root).forEach(function (row) {
-            row.classList.remove('is-dragging');
-            row.classList.remove('is-drop-target');
-        });
-    }
-
-    function renumberRows(root) {
-        getSelectedRows(root).forEach((row, index) => {
-            row.querySelector('[data-name="fieldPath"]').name = 'fields[' + index + '][fieldPath]';
-            row.querySelector('[data-name="sortOrder"]').name = 'fields[' + index + '][sortOrder]';
-            row.querySelector('[data-name="sortOrder"]').value = String(index + 1);
-            row.querySelector('[data-name="columnLabel"]').name = 'fields[' + index + '][columnLabel]';
-            const separator = row.querySelector('[data-name="settingSeparator"]');
-            if (separator) {
-                separator.name = 'fields[' + index + '][settings][separator]';
-            }
-            const warnWhenBlank = row.querySelector('[data-name="settingWarnWhenBlank"]');
-            if (warnWhenBlank) {
-                warnWhenBlank.name = 'fields[' + index + '][settings][warnWhenBlank]';
-            }
-            const decimalPlaces = row.querySelector('[data-name="settingDecimalPlaces"]');
-            if (decimalPlaces) {
-                decimalPlaces.name = 'fields[' + index + '][settings][decimalPlaces]';
-            }
-        });
-
-        const emptyState = root.querySelector('[data-selected-empty]');
-        if (emptyState) {
-            emptyState.classList.toggle('hidden', getSelectedRows(root).length > 0);
-        }
-    }
-
-    function createSelectedRow(field) {
-        const row = document.createElement('div');
-        row.className = 'deb-selected-row';
-        row.dataset.selectedRow = 'true';
-        row.dataset.fieldPath = field.path;
-        row.draggable = true;
-        row.innerHTML = [
-            '<div class="deb-selected-row__main">',
-            '<input type="hidden" data-name="fieldPath" value="' + escapeHtml(field.path) + '">',
-            '<input type="hidden" data-name="sortOrder" value="0">',
-            field.settings?.separator ? '<input type="hidden" data-name="settingSeparator" value="' + escapeHtml(field.settings.separator) + '">' : '',
-            field.settings?.warnWhenBlank ? '<input type="hidden" data-name="settingWarnWhenBlank" value="1">' : '',
-            Number.isInteger(field.settings?.decimalPlaces) ? '<input type="hidden" data-name="settingDecimalPlaces" value="' + String(field.settings.decimalPlaces) + '">' : '',
-            '<div class="deb-selected-path-wrap">',
-            '<button type="button" class="deb-drag-handle" data-drag-handle draggable="true" aria-label="Drag to reorder" title="Drag to reorder">Drag</button>',
-            '<div class="deb-selected-path">' + escapeHtml(field.path) + '</div>',
-            '</div>',
-            '<label class="deb-selected-label" draggable="true">Export column title</label>',
-            '<input class="text fullwidth" type="text" data-name="columnLabel" value="' + escapeHtml(field.label) + '" placeholder="Custom column title">',
-            '</div>',
-            '<div class="deb-selected-row__actions">',
-            '<button type="button" class="btn small" data-remove-field>Remove</button>',
-            '</div>'
-        ].join('');
-
-        return row;
-    }
-
-    function renderAvailableFields(root) {
-        const payload = root._payload || { fields: [] };
-        const target = root.querySelector('[data-available-fields]');
-        const searchTerm = (root.querySelector('[data-field-search]')?.value || '').trim().toLowerCase();
-        const selected = new Set(getSelectedPaths(root));
-        const groups = {};
-
-        (payload.fields || []).forEach((field) => {
-            const haystack = (field.label + ' ' + field.path + ' ' + field.group).toLowerCase();
-            if (searchTerm && !haystack.includes(searchTerm)) {
-                return;
-            }
-
-            groups[field.group] = groups[field.group] || [];
-            groups[field.group].push(field);
-        });
-
-        const groupNames = Object.keys(groups).sort(compareGroups);
-
-        // Track which groups are expanded across re-renders. Default to the
-        // first group open and the rest collapsed so the list isn't a wall of
-        // every field at once; an active search expands every matching group.
-        // loadPayload() resets this to null on element-type change so the
-        // first group of the new set opens instead of everything staying shut.
-        if (!root._expandedGroups) {
-            root._expandedGroups = new Set(groupNames.slice(0, 1));
-        }
-
-        const html = groupNames.map((group) => {
-            const isExpanded = !!searchTerm || root._expandedGroups.has(group);
-            const fields = groups[group].map((field) => {
-                const isSelected = selected.has(field.path);
-                return [
-                    '<button type="button" class="deb-available-field' + (isSelected ? ' is-selected' : '') + '"',
-                    ' data-add-field',
-                    ' data-path="' + escapeHtml(field.path) + '"',
-                    ' data-label="' + escapeHtml(field.label) + '"',
-                    ' data-group="' + escapeHtml(field.group) + '"',
-                    isSelected ? ' disabled' : '',
-                    '>',
-                    '<span class="deb-available-field__label">' + escapeHtml(field.label) + '</span>',
-                    '<code>' + escapeHtml(field.path) + '</code>',
-                    '</button>'
-                ].join('');
-            }).join('');
-
-            return [
-                '<section class="deb-available-group' + (isExpanded ? '' : ' is-collapsed') + '" data-group="' + escapeHtml(group) + '">',
-                '<button type="button" class="deb-available-group__toggle" data-group-toggle="' + escapeHtml(group) + '" aria-expanded="' + (isExpanded ? 'true' : 'false') + '">',
-                '<h3>' + escapeHtml(group) + '</h3>',
-                '<span class="deb-available-group__count">' + groups[group].length + '</span>',
-                '<span class="deb-available-group__chevron" aria-hidden="true"></span>',
-                '</button>',
-                '<div class="deb-available-group__list">' + fields + '</div>',
-                '</section>'
-            ].join('');
-        }).join('');
-
-        target.innerHTML = html || '<p class="light">No matching fields for this element type.</p>';
-    }
-
-    function syncSelectOptions(select, options, preferredValue) {
-        if (!select) {
-            return;
-        }
-
-        const currentValue = preferredValue ?? select.value;
-        const normalizedOptions = Array.isArray(options) ? options : [];
-        const hasCurrentValue = normalizedOptions.some((option) => String(option.value ?? '') === String(currentValue ?? ''));
-        const nextValue = hasCurrentValue ? String(currentValue ?? '') : String(normalizedOptions[0]?.value ?? '');
-
-        select.innerHTML = normalizedOptions.map((option) => {
-            const value = String(option.value ?? '');
-            const label = String(option.label ?? value);
-
-            return '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + '</option>';
-        }).join('');
-
-        select.value = nextValue;
-    }
-
-    function syncMultiSelectOptions(select, options) {
-        if (!select) {
-            return;
-        }
-
-        const selected = new Set(Array.from(select.selectedOptions || []).map((option) => String(option.value || '')));
-        const normalizedOptions = Array.isArray(options) ? options : [];
-        select.innerHTML = normalizedOptions.map((option) => {
-            const value = String(option.value ?? '');
-            const label = String(option.label ?? value);
-            const isSelected = selected.has(value);
-
-            return '<option value="' + escapeHtml(value) + '"' + (isSelected ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
-        }).join('');
-    }
-
-    function optionValues(options) {
-        return new Set((Array.isArray(options) ? options : []).map((option) => String(option.value ?? option.handle ?? '')));
-    }
-
-    function syncFilterOptions(root) {
-        const payload = root._payload || {};
-        const sectionSelect = document.querySelector(root.dataset.sectionSelect || '');
-        const siteSelect = document.querySelector(root.dataset.siteFilterTarget || '')?.querySelector('select');
-        const formSelect = document.querySelector(root.dataset.formSelect || '');
-        const statusSelect = document.querySelector(root.dataset.statusFilterTarget || '')?.querySelector('select');
-
-        syncSelectOptions(sectionSelect, payload.sections || [], sectionSelect?.value);
-        syncSelectOptions(siteSelect, payload.sites || [], siteSelect?.value);
-        syncSelectOptions(formSelect, payload.forms || [], formSelect?.value);
-        syncMultiSelectOptions(statusSelect, [{ label: 'All statuses', value: '' }].concat(payload.statuses || []));
-        syncAdvancedFilterOptions(root);
-    }
-
-    function updateFilterVisibility(root) {
-        const payload = root._payload || {};
-        const sectionRow = document.querySelector(root.dataset.sectionFilterTarget || '');
-        const siteRow = document.querySelector(root.dataset.siteFilterTarget || '');
-        const formRow = document.querySelector(root.dataset.formFilterTarget || '');
-        const statusRow = document.querySelector(root.dataset.statusFilterTarget || '');
-        const completedRow = document.querySelector(root.dataset.completedFilterTarget || '');
-        const keywordRow = document.querySelector(root.dataset.keywordFilterTarget || '');
-        const fieldConditionRow = document.querySelector(root.dataset.fieldConditionFilterTarget || '');
-        const relationRow = document.querySelector(root.dataset.relationFilterTarget || '');
-        const advancedCard = document.querySelector(root.dataset.advancedFilterCard || '');
-        const advancedTab = document.querySelector('[data-editor-tab-trigger="advanced"]');
-        const populatedToggle = root.querySelector(root.dataset.populatedToggle || '');
-        const supportsAdvancedFilters = payload.supportsFieldConditionFilter || payload.supportsRelationFilter;
-
-        if (sectionRow) {
-            sectionRow.classList.toggle('hidden', !payload.supportsSectionFilter);
-        }
-
-        if (siteRow) {
-            siteRow.classList.toggle('hidden', !payload.supportsSiteFilter);
-        }
-
-        if (formRow) {
-            formRow.classList.toggle('hidden', !payload.supportsFormFilter);
-        }
-
-        if (statusRow) {
-            statusRow.classList.toggle('hidden', !payload.supportsStatusFilter);
-        }
-
-        if (completedRow) {
-            completedRow.classList.toggle('hidden', !payload.supportsCompletedFilter);
-        }
-
-        if (keywordRow) {
-            keywordRow.classList.toggle('hidden', !payload.supportsKeywordFilter);
-        }
-
-        if (fieldConditionRow) {
-            fieldConditionRow.classList.toggle('hidden', !payload.supportsFieldConditionFilter);
-        }
-
-        if (relationRow) {
-            relationRow.classList.toggle('hidden', !payload.supportsRelationFilter);
-        }
-
-        if (advancedCard) {
-            advancedCard.classList.toggle('hidden', !supportsAdvancedFilters);
-        }
-
-        if (advancedTab) {
-            advancedTab.classList.toggle('hidden', !supportsAdvancedFilters);
-            if (!supportsAdvancedFilters && advancedTab.classList.contains('is-active')) {
-                document.querySelector('[data-editor-tab-trigger="setup"]')?.click();
-            }
-        }
-
-        if (populatedToggle) {
-            populatedToggle.checked = !!payload.onlyPopulated;
-            populatedToggle.closest('label')?.classList.toggle('hidden', !payload.supportsPopulatedFilter);
-            if (!payload.supportsPopulatedFilter) {
-                populatedToggle.checked = false;
-            }
-        }
-    }
-
-    function setFilterLoading(root, isLoading) {
-        const card = document.querySelector(root.dataset.advancedFilterCard || '');
-        const loading = card?.querySelector('[data-filter-loading]');
-        const error = card?.querySelector('[data-filter-error]');
-
-        root.classList.toggle('is-loading', isLoading);
-        if (loading) {
-            loading.classList.toggle('hidden', !isLoading);
-        }
-        if (error && isLoading) {
-            error.classList.add('hidden');
-        }
-
-        if (card) {
-            card.querySelectorAll('input, select, button').forEach(function (field) {
-                if (field.hasAttribute('data-filter-retry')) {
-                    return;
-                }
-
-                field.disabled = isLoading;
-            });
-        }
-    }
-
-    function showFilterError(root) {
-        const card = document.querySelector(root.dataset.advancedFilterCard || '');
-        card?.querySelector('[data-filter-error]')?.classList.remove('hidden');
-    }
-
-    function createOptionHtml(value, label, selected, attrs) {
-        return '<option value="' + escapeHtml(value) + '"' + (selected ? ' selected' : '') + (attrs || '') + '>' + escapeHtml(label) + '</option>';
-    }
-
-    function fieldOptionsHtml(fields, currentValue) {
-        const handles = optionValues(fields);
-        let html = createOptionHtml('', 'Select field', !currentValue);
-        (Array.isArray(fields) ? fields : []).forEach(function (field) {
-            html += createOptionHtml(
-                String(field.handle || ''),
-                String(field.label || field.handle || ''),
-                String(field.handle || '') === String(currentValue || ''),
-                ' data-operators="' + escapeHtml(JSON.stringify(field.operators || [])) + '"'
-            );
-        });
-
-        if (currentValue && !handles.has(String(currentValue))) {
-            html += createOptionHtml(String(currentValue), String(currentValue) + ' (missing)', true, ' data-stale="true"');
-        }
-
-        return html;
-    }
-
-    function relationOptionsHtml(fields, currentValue) {
-        const handles = optionValues(fields);
-        let html = createOptionHtml('', 'Select relation field', !currentValue);
-        (Array.isArray(fields) ? fields : []).forEach(function (field) {
-            html += createOptionHtml(
-                String(field.handle || ''),
-                String(field.label || field.handle || ''),
-                String(field.handle || '') === String(currentValue || '')
-            );
-        });
-
-        if (currentValue && !handles.has(String(currentValue))) {
-            html += createOptionHtml(String(currentValue), String(currentValue) + ' (missing)', true, ' data-stale="true"');
-        }
-
-        return html;
-    }
-
-    function operatorOptionsForField(fieldSelect) {
-        const selectedOption = fieldSelect?.selectedOptions?.[0];
-        return parseJson(selectedOption?.dataset.operators || '[]', []);
-    }
-
-    function syncOperatorSelect(row) {
-        const fieldSelect = row.querySelector('[data-filter-field]');
-        const operatorSelect = row.querySelector('[data-filter-operator]');
-        const valueInput = row.querySelector('[data-filter-value]');
-        if (!operatorSelect) {
-            return;
-        }
-
-        const current = operatorSelect.value;
-        const operators = operatorOptionsForField(fieldSelect);
-        const values = optionValues(operators);
-        const nextValue = values.has(current) ? current : String(operators[0]?.value || '');
-        operatorSelect.disabled = operators.length === 0;
-        operatorSelect.innerHTML = operators.map(function (operator) {
-            return createOptionHtml(String(operator.value || ''), String(operator.label || operator.value || ''), String(operator.value || '') === nextValue);
-        }).join('');
-        operatorSelect.value = nextValue;
-
-        if (valueInput) {
-            valueInput.classList.toggle('hidden', nextValue === 'notEmpty');
-            valueInput.disabled = nextValue === 'notEmpty' || operators.length === 0;
-        }
-    }
-
-    function syncAdvancedFilterOptions(root) {
-        const payload = root._payload || {};
-        const card = document.querySelector(root.dataset.advancedFilterCard || '');
-        if (!card) {
-            return;
-        }
-
-        const filterableFields = payload.filterableFields || [];
-        const relationFields = payload.relationFields || [];
-
-        card.querySelectorAll('[data-field-condition-row]').forEach(function (row) {
-            const select = row.querySelector('[data-filter-field]');
-            if (select) {
-                select.innerHTML = fieldOptionsHtml(filterableFields, select.value);
-            }
-            syncOperatorSelect(row);
-        });
-
-        card.querySelectorAll('[data-relation-row]').forEach(function (row) {
-            const select = row.querySelector('[data-relation-field]');
-            if (select) {
-                select.innerHTML = relationOptionsHtml(relationFields, select.value);
-            }
-        });
-
-        card.querySelector('[data-field-condition-empty]')?.classList.toggle('hidden', filterableFields.length > 0);
-        card.querySelector('[data-relation-filter-empty]')?.classList.toggle('hidden', relationFields.length > 0);
-    }
-
-    function renumberAdvancedFilters(root) {
-        const card = document.querySelector(root.dataset.advancedFilterCard || '');
-        if (!card) {
-            return;
-        }
-
-        card.querySelectorAll('[data-field-condition-row]').forEach(function (row, index) {
-            row.querySelector('[data-filter-field]').name = 'filters[fieldConditions][' + index + '][field]';
-            row.querySelector('[data-filter-operator]').name = 'filters[fieldConditions][' + index + '][operator]';
-            row.querySelector('[data-filter-value]').name = 'filters[fieldConditions][' + index + '][value]';
-        });
-
-        card.querySelectorAll('[data-relation-row]').forEach(function (row, index) {
-            row.querySelector('[data-relation-field]').name = 'filters[relations][' + index + '][field]';
-            row.querySelector('[data-relation-targets]').name = 'filters[relations][' + index + '][targetIds]';
-        });
-    }
-
-    function createFieldConditionRow(root) {
-        const row = document.createElement('div');
-        row.className = 'deb-filter-row';
-        row.dataset.fieldConditionRow = 'true';
-        row.innerHTML = [
-            '<select class="select fullwidth" data-filter-field></select>',
-            '<select class="select fullwidth" data-filter-operator></select>',
-            '<input class="text fullwidth" type="text" data-filter-value placeholder="Value">',
-            '<button type="button" class="btn small" data-remove-filter-row>Remove</button>'
-        ].join('');
-
-        row.querySelector('[data-filter-field]').innerHTML = fieldOptionsHtml(root._payload?.filterableFields || [], '');
-        syncOperatorSelect(row);
-
-        return row;
-    }
-
-    function createRelationFilterRow(root) {
-        const row = document.createElement('div');
-        row.className = 'deb-filter-row';
-        row.dataset.relationRow = 'true';
-        row.innerHTML = [
-            '<select class="select fullwidth" data-relation-field></select>',
-            '<input class="text fullwidth" type="text" data-relation-targets placeholder="Target element IDs">',
-            '<button type="button" class="btn small" data-remove-filter-row>Remove</button>'
-        ].join('');
-
-        row.querySelector('[data-relation-field]').innerHTML = relationOptionsHtml(root._payload?.relationFields || [], '');
-
-        return row;
-    }
-
-    function setAdvancedBodyVisible(root, isVisible) {
-        const card = document.querySelector(root.dataset.advancedFilterCard || '');
-        const body = card?.querySelector('[data-advanced-filter-body]');
-        const toggle = card?.querySelector('[data-advanced-filter-toggle]');
-        if (!body || !toggle) {
-            return;
-        }
-
-        body.classList.toggle('hidden', !isVisible);
-        toggle.textContent = isVisible ? 'Hide' : 'Show';
-        toggle.setAttribute('aria-expanded', isVisible ? 'true' : 'false');
-    }
-
-    function loadPayload(root, elementType) {
-        const url = new URL(root.dataset.fieldsUrl, window.location.origin);
-        url.searchParams.set('elementType', elementType);
-        const sectionSelect = document.querySelector(root.dataset.sectionSelect || '');
-        if (sectionSelect && sectionSelect.value) {
-            url.searchParams.set('sectionUid', sectionSelect.value);
-        }
-        const formSelect = document.querySelector(root.dataset.formSelect || '');
-        if (formSelect && formSelect.value) {
-            url.searchParams.set('formId', formSelect.value);
-        }
-        const populatedToggle = root.querySelector(root.dataset.populatedToggle || '');
-        if (populatedToggle && populatedToggle.checked) {
-            url.searchParams.set('onlyPopulated', '1');
-        }
-
-        setFilterLoading(root, true);
-        fetch(url.toString(), {
-            headers: {
-                'Accept': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest'
-            },
-            credentials: 'same-origin'
-        })
-            .then((response) => {
-                if (!response.ok) {
-                    throw new Error('Field discovery failed.');
-                }
-
-                return response.json();
-            })
-            .then((payload) => {
-                root._payload = payload;
-                // New element type means a new set of field groups; reset the
-                // expanded-group state so renderAvailableFields re-seeds the
-                // first group open instead of leaving everything collapsed.
-                root._expandedGroups = null;
-                syncFilterOptions(root);
-                renderAvailableFields(root);
-                updateFilterVisibility(root);
-                renderPresets(root);
-                setFilterLoading(root, false);
-            })
-            .catch(() => {
-                setFilterLoading(root, false);
-                showFilterError(root);
-            });
-    }
-
-    function initPicker(root) {
-        root._payload = parseJson(root.dataset.initialPayload, { fields: [] });
-        let draggedRow = null;
-        renumberRows(root);
-        renderAvailableFields(root);
-        updateFilterVisibility(root);
-        syncAdvancedFilterOptions(root);
-        renumberAdvancedFilters(root);
-        renderPresets(root);
-
-        const elementSelect = document.querySelector(root.dataset.elementSelect || '');
-        if (elementSelect) {
-            elementSelect.addEventListener('change', function () {
-                loadPayload(root, this.value);
-            });
-        }
-
-        const sectionSelect = document.querySelector(root.dataset.sectionSelect || '');
-        if (sectionSelect) {
-            sectionSelect.addEventListener('change', function () {
-                const currentElementType = elementSelect ? elementSelect.value : (root._payload?.elementType || 'entries');
-                loadPayload(root, currentElementType);
-            });
-        }
-
-        const formSelect = document.querySelector(root.dataset.formSelect || '');
-        if (formSelect) {
-            formSelect.addEventListener('change', function () {
-                const currentElementType = elementSelect ? elementSelect.value : (root._payload?.elementType || 'entries');
-                loadPayload(root, currentElementType);
-            });
-        }
-
-        const populatedToggle = root.querySelector(root.dataset.populatedToggle || '');
-        if (populatedToggle) {
-            populatedToggle.addEventListener('change', function () {
-                const currentElementType = elementSelect ? elementSelect.value : (root._payload?.elementType || 'entries');
-                loadPayload(root, currentElementType);
-            });
-        }
-
-        const search = root.querySelector('[data-field-search]');
-        if (search) {
-            search.addEventListener('input', function () {
-                renderAvailableFields(root);
-            });
-        }
-
-        root.addEventListener('click', function (event) {
-            const target = event.target.closest('button');
-            if (!target) {
-                return;
-            }
-
-            if (target.hasAttribute('data-group-toggle')) {
-                const name = target.getAttribute('data-group-toggle');
-                if (root._expandedGroups && root._expandedGroups.has(name)) {
-                    root._expandedGroups.delete(name);
-                } else {
-                    (root._expandedGroups = root._expandedGroups || new Set()).add(name);
-                }
-                renderAvailableFields(root);
-                return;
-            }
-
-            if (target.hasAttribute('data-add-field')) {
-                const field = {
-                    path: target.dataset.path,
-                    label: target.dataset.label
-                };
-
-                if (getSelectedPaths(root).includes(field.path)) {
-                    return;
-                }
-
-                root.querySelector('[data-selected-fields]').appendChild(createSelectedRow(field));
-                renumberRows(root);
-                renderAvailableFields(root);
-                return;
-            }
-
-            if (target.hasAttribute('data-apply-preset')) {
-                const preset = root._payload?.presets?.[Number(target.dataset.applyPreset)];
-                const selectedFields = root.querySelector('[data-selected-fields]');
-                if (!preset || !selectedFields) {
-                    return;
-                }
-
-                if (
-                    selectedFields.querySelector('[data-selected-row]') &&
-                    !confirm('Applying this preset will replace your current field selection. Continue?')
-                ) {
-                    return;
-                }
-
-                selectedFields.innerHTML = '';
-                preset.fields.forEach(function (field) {
-                    selectedFields.appendChild(createSelectedRow(field));
-                });
-                const completedOnly = document.querySelector(root.dataset.completedFilterTarget || '')?.querySelector('input[type="checkbox"]');
-                if (completedOnly) {
-                    completedOnly.checked = Boolean(preset.filters?.completedOnly);
-                }
-                renumberRows(root);
-                renderAvailableFields(root);
-                return;
-            }
-
-            const row = target.closest('[data-selected-row]');
-            if (!row) {
-                return;
-            }
-
-            if (target.hasAttribute('data-remove-field')) {
-                row.remove();
-            }
-
-            renumberRows(root);
-            renderAvailableFields(root);
-        });
-
-        const advancedCard = document.querySelector(root.dataset.advancedFilterCard || '');
-        advancedCard?.addEventListener('click', function (event) {
-            const target = event.target.closest('button');
-            if (!target) {
-                return;
-            }
-
-            if (target.hasAttribute('data-advanced-filter-toggle')) {
-                const body = advancedCard.querySelector('[data-advanced-filter-body]');
-                setAdvancedBodyVisible(root, body?.classList.contains('hidden'));
-                return;
-            }
-
-            if (target.hasAttribute('data-filter-retry')) {
-                const currentElementType = elementSelect ? elementSelect.value : (root._payload?.elementType || 'entries');
-                loadPayload(root, currentElementType);
-                return;
-            }
-
-            if (target.hasAttribute('data-add-field-condition')) {
-                advancedCard.querySelector('[data-field-condition-rows]')?.appendChild(createFieldConditionRow(root));
-                setAdvancedBodyVisible(root, true);
-                renumberAdvancedFilters(root);
-                return;
-            }
-
-            if (target.hasAttribute('data-add-relation-filter')) {
-                advancedCard.querySelector('[data-relation-filter-rows]')?.appendChild(createRelationFilterRow(root));
-                setAdvancedBodyVisible(root, true);
-                renumberAdvancedFilters(root);
-                return;
-            }
-
-            if (target.hasAttribute('data-remove-filter-row')) {
-                target.closest('.deb-filter-row')?.remove();
-                renumberAdvancedFilters(root);
-            }
-        });
-
-        advancedCard?.addEventListener('change', function (event) {
-            const row = event.target.closest('[data-field-condition-row]');
-            if (row && event.target.hasAttribute('data-filter-field')) {
-                syncOperatorSelect(row);
-            }
-
-            if (row && event.target.hasAttribute('data-filter-operator')) {
-                syncOperatorSelect(row);
-            }
-        });
-
-        root.addEventListener('dragstart', function (event) {
-            const row = event.target.closest('[data-selected-row]');
-            if (!row) {
-                return;
-            }
-
-            draggedRow = row;
-            row.classList.add('is-dragging');
-
-            if (event.dataTransfer) {
-                event.dataTransfer.effectAllowed = 'move';
-                event.dataTransfer.setData('text/plain', row.dataset.fieldPath || '');
-            }
-        });
-
-        root.addEventListener('dragover', function (event) {
-            const row = event.target.closest('[data-selected-row]');
-            if (!draggedRow || !row || row === draggedRow) {
-                return;
-            }
-
-            event.preventDefault();
-            clearDragState(root);
-            draggedRow.classList.add('is-dragging');
-            row.classList.add('is-drop-target');
-        });
-
-        root.addEventListener('drop', function (event) {
-            const row = event.target.closest('[data-selected-row]');
-            if (!draggedRow || !row || row === draggedRow) {
-                return;
-            }
-
-            event.preventDefault();
-
-            const bounds = row.getBoundingClientRect();
-            const insertAfter = event.clientY > bounds.top + (bounds.height / 2);
-
-            if (insertAfter) {
-                row.parentNode.insertBefore(draggedRow, row.nextElementSibling);
-            } else {
-                row.parentNode.insertBefore(draggedRow, row);
-            }
-
-            clearDragState(root);
-            renumberRows(root);
-            renderAvailableFields(root);
-        });
-
-        root.addEventListener('dragend', function () {
-            draggedRow = null;
-            clearDragState(root);
-        });
-    }
-
-    document.addEventListener('DOMContentLoaded', function () {
-        initEditorTabs();
-        initSettingsConditionals();
-        document.querySelectorAll('[data-deb-field-picker]').forEach(initPicker);
+  const showRun = (run) => {
+    document.querySelectorAll(`[data-deb-run="${run.id}"]`).forEach((node) => {
+      node.outerHTML = run.html;
     });
-}());
+  };
+
+  const waitForRun = async (id) => {
+    if (waiting.has(id)) {
+      return;
+    }
+    waiting.add(id);
+
+    for (let delay = 700, failures = 0; failures < 5; delay = Math.min(delay * 1.3, 4000)) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      try {
+        const { data } = await Craft.sendActionRequest('GET', 'data-export-builder/export/status', { params: { runId: id } });
+        failures = 0;
+        showRun(data.run);
+        if (!data.run.active) {
+          break;
+        }
+      } catch {
+        failures++;
+      }
+    }
+    waiting.delete(id);
+  };
+
+  const startRun = async (button, action, data) => {
+    button.disabled = true;
+    button.classList.add('loading');
+    try {
+      const { run } = (await Craft.sendActionRequest('POST', action, { data })).data;
+      if (!button.isConnected || button.hasAttribute('data-deb-retry') || button.hasAttribute('data-reload')) {
+        // The history gets a new line.
+        window.location.hash = document.getElementById('history') ? 'history' : '';
+        window.location.reload();
+        return;
+      }
+
+      document.querySelectorAll(`[data-deb-latest="${run.templateId}"]`).forEach((node) => {
+        node.innerHTML = run.html;
+      });
+      if (run.active) {
+        Craft.cp.runQueue();
+        waitForRun(run.id);
+      } else if (run.status === 'failed') {
+        Craft.cp.displayError(run.message);
+      }
+    } catch (error) {
+      Craft.cp.displayError(errorMessage(error));
+    }
+    button.disabled = false;
+    button.classList.remove('loading');
+  };
+
+  document.addEventListener('click', (event) => {
+    const start = event.target.closest('[data-deb-start]');
+    const retry = event.target.closest('[data-deb-retry]');
+    if (start) {
+      startRun(start, 'data-export-builder/export/run', { templateId: start.dataset.debStart });
+    } else if (retry) {
+      startRun(retry, 'data-export-builder/export/retry', { runId: retry.dataset.debRetry });
+    }
+  });
+
+  Garnish.$doc.ready(() => {
+    document.querySelectorAll('[data-deb-run][data-active]').forEach((node) => waitForRun(Number(node.dataset.debRun)));
+
+    const importForm = document.querySelector('[data-deb-import]');
+    if (importForm) {
+      const input = importForm.querySelector('[type=file]');
+      importForm.querySelector('button').addEventListener('click', () => input.click());
+      input.addEventListener('change', () => input.files.length && importForm.submit());
+    }
+  });
+
+  /* The editor */
+
+  Craft.ExportBuilderEditor = class {
+    constructor(form, settings) {
+      this.form = form;
+      this.settings = settings;
+      this.payload = settings.payload;
+      this.nextKey = 0;
+      this.find = (name) => form.querySelector(`[data-deb-${name}]`);
+
+      this.sorter = new Garnish.DragSort({
+        axis: 'y',
+        handle: '.move',
+        // Garnish skips buttons, but the handle is one so that it also works with the keyboard.
+        ignoreHandleSelector: null,
+        onSortChange: () => this.columnsChanged(),
+      });
+
+      settings.columns.forEach((column) => this.addColumn(column));
+      this.renderFields();
+      this.renderPresets();
+      this.columnsChanged();
+      settings.conditions.forEach((condition) => this.addCondition(condition));
+      settings.relations.forEach((relation) => this.addRelation(relation));
+      this.updateSections();
+      this.updateConditionalFields();
+
+      this.find('search').addEventListener('input', () => this.search());
+      // Enter would save the whole form.
+      this.find('search').addEventListener('keydown', (event) => event.key === 'Enter' && event.preventDefault());
+      this.find('add-condition').addEventListener('click', () => this.addCondition({}, true));
+      this.find('add-relation').addEventListener('click', () => this.addRelation({ targets: [] }, true));
+      form.addEventListener('input', (event) => this.changed(event));
+      form.addEventListener('change', (event) => {
+        if (event.target.matches('[data-deb-reload]')) {
+          this.reloadFields();
+        }
+        this.updateConditionalFields();
+        this.changed(event);
+      });
+      // A lightswitch tells it only through jQuery.
+      $(form).on('change', '.lightswitch', () => this.schedulePreview());
+
+      // What we just drew is not a change by the user.
+      Garnish.requestAnimationFrame(() => {
+        if (!form.querySelector('.errors')) {
+          $(form).data('initialSerializedValue', $(form).serialize());
+        }
+      });
+
+      this.loadPreview();
+    }
+
+    changed(event) {
+      if (!event.target.name || event.target.closest('#file, #schedule') || event.target.name === 'name') {
+        return;
+      }
+      this.schedulePreview();
+    }
+
+    updateConditionalFields() {
+      const range = this.find('range')?.value ?? '';
+      this.form.querySelectorAll('[data-deb-when-range]').forEach((node) => {
+        node.hidden = node.dataset.debWhenRange ? node.dataset.debWhenRange !== range : range === '';
+      });
+
+      const frequency = this.find('frequency')?.value;
+      this.form.querySelectorAll('[data-deb-when-frequency]').forEach((node) => {
+        node.hidden = !node.dataset.debWhenFrequency.split(' ').includes(frequency);
+      });
+    }
+
+    /* Available fields */
+
+    renderFields() {
+      const list = this.find('fields');
+      list.replaceChildren();
+      const groups = new Map();
+      this.payload.fields.forEach((field) => {
+        groups.set(field.group, [...(groups.get(field.group) ?? []), field]);
+      });
+
+      groups.forEach((fields, name) => {
+        const all = el('button', { type: 'button', class: 'btn small chromeless', on: { click: () => this.toggleAll(fields) } });
+        list.append(
+          el(
+            'fieldset',
+            { class: 'deb-group' },
+            el('legend', { class: 'visually-hidden' }, name),
+            el('div', { class: 'deb-group__header' }, el('span', { class: 'deb-group__name', 'aria-hidden': 'true' }, name), all),
+            ...fields.map((field) => {
+              const id = `deb-field-${this.nextKey++}`;
+              const input = el('input', {
+                type: 'checkbox',
+                class: 'checkbox',
+                id,
+                'data-path': field.path,
+                on: {
+                  change: () => {
+                    if (input.checked) {
+                      this.addColumn({ path: field.path, label: field.label, settings: {} });
+                    } else {
+                      this.columnFor(field.path)?.remove();
+                    }
+                    this.columnsChanged();
+                  },
+                },
+              });
+              return el('div', { class: 'deb-group__field' }, input, el('label', { for: id, title: field.path }, field.label));
+            })
+          )
+        );
+      });
+
+      list.append(el('p', { class: 'light deb-picker__none', hidden: true }, t('No field matches your search.')));
+      this.search();
+    }
+
+    search() {
+      const words = this.find('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+      let found = false;
+      this.find('fields')
+        .querySelectorAll('.deb-group')
+        .forEach((group) => {
+          let visible = false;
+          group.querySelectorAll('.deb-group__field').forEach((node) => {
+            const text = `${node.textContent} ${node.firstChild.dataset.path}`.toLowerCase();
+            node.hidden = !words.every((word) => text.includes(word));
+            visible ||= !node.hidden;
+          });
+          group.hidden = !visible;
+          found ||= visible;
+        });
+      this.find('fields').querySelector('.deb-picker__none').hidden = found;
+    }
+
+    toggleAll(fields) {
+      const missing = fields.filter((field) => !this.columnFor(field.path));
+      if (missing.length) {
+        missing.forEach((field) => this.addColumn({ path: field.path, label: field.label, settings: {} }));
+      } else {
+        fields.forEach((field) => this.columnFor(field.path).remove());
+      }
+      this.columnsChanged();
+    }
+
+    renderPresets() {
+      this.find('presets').replaceChildren(
+        ...this.payload.presets.map((preset) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              title: preset.description,
+              on: {
+                click: () => {
+                  preset.fields.forEach((field) => this.addColumn({ path: field.path, label: field.label, settings: field.settings ?? {} }));
+                  this.columnsChanged();
+                },
+              },
+            },
+            preset.label
+          )
+        )
+      );
+    }
+
+    async reloadFields() {
+      try {
+        const { data } = await Craft.sendActionRequest('POST', 'data-export-builder/templates/fields', { data: this.formData() });
+        this.payload = data;
+        this.renderFields();
+        this.columnsChanged();
+        this.updateSections();
+        this.redrawRules();
+      } catch (error) {
+        Craft.cp.displayError(errorMessage(error));
+      }
+    }
+
+    /* Chosen columns */
+
+    columns() {
+      return [...this.find('columns').children];
+    }
+
+    columnFor(path) {
+      return this.columns().find((column) => column.dataset.path === path);
+    }
+
+    addColumn(column) {
+      if (this.columnFor(column.path)) {
+        return;
+      }
+      const key = this.nextKey++;
+      const name = (part) => `fields[${key}][${part}]`;
+      const label = el('input', { type: 'text', class: 'text fullwidth', name: name('columnLabel'), value: column.label, autocomplete: 'off' });
+      const options = el('div', { class: 'deb-column__settings', id: `deb-column-${key}`, hidden: true });
+      const settingsButton = el('button', {
+        type: 'button',
+        class: 'btn chromeless small settings icon',
+        'aria-expanded': 'false',
+        'aria-controls': options.id,
+        on: {
+          click: () => {
+            options.hidden = !options.hidden;
+            settingsButton.setAttribute('aria-expanded', String(!options.hidden));
+          },
+        },
+      });
+      const item = el(
+        'li',
+        { class: 'deb-column', 'data-path': column.path },
+        el(
+          'div',
+          { class: 'deb-column__line' },
+          el('button', { type: 'button', class: 'move icon', on: { keydown: (event) => this.moveByKey(event, item) } }),
+          el('div', { class: 'deb-column__label' }, label, el('code', { class: 'light smalltext' }, column.path)),
+          settingsButton,
+          el('button', {
+            type: 'button',
+            class: 'delete icon',
+            on: {
+              click: () => {
+                const next = item.nextElementSibling ?? item.previousElementSibling;
+                item.remove();
+                this.columnsChanged();
+                (next?.querySelector('.delete') ?? this.find('search')).focus();
+              },
+            },
+          })
+        ),
+        el('p', { class: 'warning deb-column__missing', hidden: true }, t('Not available for this choice of data. The column stays empty.')),
+        options,
+        el('input', { type: 'hidden', name: name('fieldPath'), value: column.path }),
+        el('input', { type: 'hidden', name: name('sortOrder'), 'data-order': true })
+      );
+      this.fillColumnSettings(options, column, key);
+      label.addEventListener('input', () => this.nameColumnButtons(item));
+      this.find('columns').append(item);
+      this.nameColumnButtons(item);
+      this.sorter.addItems($(item));
+    }
+
+    nameColumnButtons(item) {
+      const column = item.querySelector('.deb-column__label input').value || item.dataset.path;
+      const title = (selector, message) => {
+        const button = item.querySelector(selector);
+        button.title = t(message, { column });
+        button.setAttribute('aria-label', button.title);
+      };
+      title('.move', 'Move {column}. Use the arrow keys.');
+      title('.settings', 'Settings for {column}');
+      title('.delete', 'Remove {column}');
+      item.querySelector('.deb-column__label input').setAttribute('aria-label', t('Column name for {field}', { field: item.dataset.path }));
+    }
+
+    fillColumnSettings(container, column, key) {
+      const type = this.payload.fields.find((field) => field.path === column.path)?.type ?? 'text';
+      const saved = column.settings ?? {};
+      const id = (name) => `deb-column-${key}-${name}`;
+      const name = (setting) => `fields[${key}][settings][${setting}]`;
+      const field = (setting, label, input) =>
+        el('div', { class: 'deb-column__setting' }, el('label', { for: id(setting) }, label), input);
+
+      if (type === 'date' || saved.dateFormat) {
+        container.append(
+          field('dateFormat', t('Date format'), select(name('dateFormat'), this.settings.dateFormats, saved.dateFormat ?? this.settings.dateFormats[0].value, { id: id('dateFormat') }).wrapper)
+        );
+      }
+      if (type === 'number' || saved.decimalPlaces !== undefined) {
+        const choices = [{ value: '', label: t('As it is') }, ...[0, 1, 2, 3, 4, 5, 6].map((count) => ({ value: String(count), label: String(count) }))];
+        container.append(field('decimalPlaces', t('Decimals'), select(name('decimalPlaces'), choices, String(saved.decimalPlaces ?? ''), { id: id('decimalPlaces') }).wrapper));
+      }
+      if (!['date', 'number', 'boolean'].includes(type) || saved.separator) {
+        container.append(
+          field(
+            'separator',
+            t('Between several values'),
+            el('input', { type: 'text', class: 'text', size: 6, maxlength: 20, id: id('separator'), name: name('separator'), value: saved.separator ?? '', placeholder: ', ' })
+          )
+        );
+      }
+      container.append(
+        el(
+          'div',
+          { class: 'deb-column__setting deb-column__setting--check' },
+          el('input', { type: 'checkbox', class: 'checkbox', id: id('warnWhenBlank'), name: name('warnWhenBlank'), value: '1', checked: Boolean(saved.warnWhenBlank) }),
+          el('label', { for: id('warnWhenBlank') }, t('Report rows where this column is empty'))
+        )
+      );
+    }
+
+    moveByKey(event, item) {
+      const target = { ArrowUp: item.previousElementSibling, ArrowDown: item.nextElementSibling }[event.key];
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+        return;
+      }
+      event.preventDefault();
+      if (!target) {
+        return;
+      }
+      target[event.key === 'ArrowUp' ? 'before' : 'after'](item);
+      event.currentTarget.focus();
+      this.columnsChanged();
+      Craft.cp.announce(
+        t('{column} is now column {position} of {total}.', {
+          column: item.querySelector('.deb-column__label input').value,
+          position: this.columns().indexOf(item) + 1,
+          total: this.columns().length,
+        })
+      );
+    }
+
+    /** Brings everything that depends on the chosen columns in line. */
+    columnsChanged() {
+      const columns = this.columns();
+      const available = new Set(this.payload.fields.map((field) => field.path));
+      columns.forEach((column, index) => {
+        column.querySelector('[data-order]').value = index + 1;
+        column.querySelector('.deb-column__missing').hidden = available.has(column.dataset.path);
+      });
+      const chosen = new Set(columns.map((column) => column.dataset.path));
+      this.find('fields')
+        .querySelectorAll('.deb-group')
+        .forEach((group) => {
+          const inputs = [...group.querySelectorAll('[data-path]')];
+          inputs.forEach((input) => {
+            input.checked = chosen.has(input.dataset.path);
+          });
+          group.querySelector('.deb-group__header button').textContent = inputs.every((input) => input.checked) ? t('Clear all') : t('Add all');
+        });
+      this.find('column-count').textContent = columns.length || '';
+      this.find('columns-empty').hidden = columns.length > 0;
+      this.schedulePreview();
+    }
+
+    /* Conditions and relations */
+
+    updateSections() {
+      this.find('conditions-section').hidden = !this.payload.filterableFields.length && !this.find('conditions').children.length;
+      this.find('relations-section').hidden = !this.payload.relationFields.length && !this.find('relations').children.length;
+    }
+
+    /** The choices in a rule depend on the section, so draw the rules again with the same values. */
+    redrawRules() {
+      const conditions = [...this.find('conditions').children].map((rule) => rule.read());
+      const relations = [...this.find('relations').children].map((rule) => rule.read());
+      this.find('conditions').replaceChildren();
+      this.find('relations').replaceChildren();
+      conditions.forEach((condition) => this.addCondition(condition));
+      relations.forEach((relation) => this.addRelation(relation));
+    }
+
+    rule(list, focus, fieldSelect, ...parts) {
+      const rule = el(
+        'div',
+        { class: 'deb-rule' },
+        fieldSelect.wrapper,
+        ...parts,
+        el('button', {
+          type: 'button',
+          class: 'delete icon',
+          title: t('Remove'),
+          'aria-label': t('Remove'),
+          on: {
+            click: () => {
+              rule.remove();
+              this.schedulePreview();
+              this.find(list === 'conditions' ? 'add-condition' : 'add-relation').focus();
+            },
+          },
+        })
+      );
+      this.find(list).append(rule);
+      if (focus) {
+        fieldSelect.input.focus();
+      }
+      return rule;
+    }
+
+    addCondition(condition, focus = false) {
+      const key = this.nextKey++;
+      const name = (part) => `filters[fieldConditions][${key}][${part}]`;
+      const fields = this.payload.filterableFields;
+      const fieldSelect = select(name('field'), fields.map((field) => ({ value: field.handle, label: field.label })), condition.field ?? fields[0]?.handle, { 'aria-label': t('Field') });
+      const rest = el('div', { class: 'deb-rule__rest' });
+      let current = { operator: condition.operator, value: condition.value };
+
+      const draw = () => {
+        const field = fields.find((candidate) => candidate.handle === fieldSelect.input.value);
+        const operators = field?.operators ?? [{ value: current.operator, label: current.operator }];
+        const operator = select(name('operator'), operators, current.operator ?? operators[0].value, { 'aria-label': t('Comparison') });
+        const value = this.valueInput(name('value'), field, current.value ?? '');
+        const toggle = () => {
+          value.node.hidden = ['empty', 'notEmpty'].includes(operator.input.value);
+        };
+        operator.input.addEventListener('change', toggle);
+        toggle();
+        rest.replaceChildren(operator.wrapper, value.node);
+        rest.read = () => ({ operator: operator.input.value, value: value.input.value });
+      };
+
+      fieldSelect.input.addEventListener('change', () => {
+        current = {};
+        draw();
+      });
+      draw();
+      this.rule('conditions', focus, fieldSelect, rest).read = () => ({ field: fieldSelect.input.value, ...rest.read() });
+      // A rule without a value yet is not wrong, only unfinished.
+      if (focus && rest.read().value !== '') {
+        this.schedulePreview();
+      }
+    }
+
+    valueInput(name, field, value) {
+      const options = field?.type === 'boolean' ? [{ value: '1', label: t('Yes') }, { value: '0', label: t('No') }] : field?.options ?? [];
+      if (options.length) {
+        const { input, wrapper } = select(name, options, String(value), { 'aria-label': t('Value') });
+        return { input, node: wrapper };
+      }
+      const type = { date: 'date', number: 'number' }[field?.type] ?? 'text';
+      const input = el('input', { type, class: 'text', name, value, step: type === 'number' ? 'any' : null, 'aria-label': t('Value') });
+      return { input, node: input };
+    }
+
+    addRelation(relation, focus = false) {
+      const key = this.nextKey++;
+      const fields = this.payload.relationFields;
+      const fieldSelect = select(`filters[relations][${key}][field]`, fields.map((field) => ({ value: field.handle, label: field.label })), relation.field ?? fields[0]?.handle, { 'aria-label': t('Field') });
+      const chosen = el('ul', { class: 'deb-rule__targets' });
+      const targets = new Map();
+
+      const add = (target) => {
+        if (targets.has(target.id)) {
+          return;
+        }
+        targets.set(target.id, target);
+        const item = el(
+          'li',
+          {},
+          el('span', {}, target.label),
+          el('input', { type: 'hidden', name: `filters[relations][${key}][targetIds][]`, value: target.id }),
+          el('button', {
+            type: 'button',
+            class: 'delete icon',
+            title: t('Remove'),
+            'aria-label': `${t('Remove')} ${target.label}`,
+            on: {
+              click: () => {
+                targets.delete(target.id);
+                item.remove();
+                this.schedulePreview();
+              },
+            },
+          })
+        );
+        chosen.append(item);
+      };
+      relation.targets.forEach(add);
+
+      const choose = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn add icon dashed',
+          on: {
+            click: () => {
+              const type = fields.find((field) => field.handle === fieldSelect.input.value)?.targetElementType;
+              if (type) {
+                Craft.createElementSelectorModal(type, {
+                  multiSelect: true,
+                  disabledElementIds: [...targets.keys()],
+                  onSelect: (elements) => {
+                    elements.forEach((element) => add({ id: element.id, label: element.label }));
+                    this.schedulePreview();
+                  },
+                });
+              }
+            },
+          },
+        },
+        t('Choose')
+      );
+
+      fieldSelect.input.addEventListener('change', () => {
+        targets.clear();
+        chosen.replaceChildren();
+      });
+      this.rule('relations', focus, fieldSelect, chosen, choose).read = () => ({ field: fieldSelect.input.value, targets: [...targets.values()] });
+    }
+
+    /* Preview */
+
+    formData() {
+      const data = new FormData(this.form);
+      ['action', 'redirect', 'templateId'].forEach((name) => data.delete(name));
+      return data;
+    }
+
+    schedulePreview() {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = setTimeout(() => this.loadPreview(), 450);
+    }
+
+    async loadPreview() {
+      this.previewRequest?.abort();
+      const status = this.find('preview-status');
+      const body = this.find('preview-body');
+      if (!this.columns().length) {
+        body.replaceChildren();
+        status.textContent = t('Choose at least one column to see a preview.');
+        return;
+      }
+
+      const request = new AbortController();
+      this.previewRequest = request;
+      body.setAttribute('aria-busy', 'true');
+      // Only say so when it takes long enough to wonder.
+      const slow = setTimeout(() => (status.textContent = t('Updating…')), 400);
+      try {
+        const { data } = await Craft.sendActionRequest('POST', 'data-export-builder/export/preview', { data: this.formData(), signal: request.signal });
+        this.showPreview(data);
+      } catch (error) {
+        if (request.signal.aborted) {
+          return;
+        }
+        this.showPreview({ error: errorMessage(error) ?? t('The preview could not be loaded. Try again.') });
+      } finally {
+        clearTimeout(slow);
+        if (this.previewRequest === request) {
+          body.removeAttribute('aria-busy');
+        }
+      }
+    }
+
+    showPreview({ error, total, columns, rows }) {
+      const status = this.find('preview-status');
+      const body = this.find('preview-body');
+      status.classList.toggle('error', Boolean(error));
+      if (error) {
+        status.textContent = error;
+        body.replaceChildren();
+        return;
+      }
+      if (rows === null) {
+        status.textContent = `${t('{total, plural, =1{1 row} other{# rows}} in the file.', { total })} ${t('You need the permission to download files to see the rows.')}`;
+        body.replaceChildren();
+        return;
+      }
+      if (total === 0) {
+        status.textContent = t('No rows match. Change the filters to see something here.');
+        body.replaceChildren();
+        return;
+      }
+      status.textContent =
+        total > rows.length
+          ? t('{total, plural, =1{1 row} other{# rows}} in the file. These are the first {shown}.', { total, shown: rows.length })
+          : t('{total, plural, =1{1 row} other{# rows}} in the file.', { total });
+      body.replaceChildren(
+        el(
+          'table',
+          { class: 'data' },
+          el('thead', {}, el('tr', {}, ...columns.map((column) => el('th', { scope: 'col' }, column)))),
+          el('tbody', {}, ...rows.map((row) => el('tr', {}, ...row.map((value) => el('td', {}, value)))))
+        )
+      );
+    }
+  };
+})();

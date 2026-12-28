@@ -1,6 +1,6 @@
 {
     "name": "luremo/craft-data-export-builder",
-    "description": "Saved export templates for Craft CMS: pick fields, filter precisely, schedule runs, and deliver by email or webhook. Accounting-ready Commerce order exports in Pro.",
+    "description": "Exports for Craft CMS that you set up once: pick fields, see a preview, and let Craft send the file on a schedule.",
     "type": "craft-plugin",
     "license": "proprietary",
     "keywords": [
@@ -47,7 +47,7 @@
         "name": "Export Builder",
         "handle": "data-export-builder",
         "class": "Luremo\\DataExportBuilder\\Plugin",
-        "description": "Build reusable CSV, JSON, XLSX, and XML exports for Craft CMS without custom templates or one-off scripts.",
+        "description": "Exports you set up once: pick fields, see a preview, and let Craft send the file on a schedule.",
         "developer": "Luremo",
         "developerUrl": "https://github.com/LuremoDigital",
         "documentationUrl": "https://github.com/LuremoDigital/Export-builder#readme",

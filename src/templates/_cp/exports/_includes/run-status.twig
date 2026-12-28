@@ -1,0 +1,36 @@
+{# The state of one run. Also rendered on its own while the page waits for it. #}
+{% set active = run.isActive() %}
+{% set hasNotice = run.status == 'completed' and run.errorMessage %}
+{% set downloadUrl = run.getDownloadUrl() %}
+{% set look = {
+    queued: {class: 'pending', label: 'Waiting to start'|t('data-export-builder')},
+    running: {class: 'turquoise', label: 'Running'|t('data-export-builder')},
+    completed: {class: hasNotice ? 'orange' : 'green', label: 'Done'|t('data-export-builder')},
+    failed: {class: 'red', label: 'Failed'|t('data-export-builder')},
+}[run.status] %}
+<div class="deb-run" data-deb-run="{{ run.id }}" data-export="{{ run.templateId }}"{{ active ? ' data-active' }}>
+    <div class="deb-run__line">
+        <span class="deb-run__state"><span class="status {{ look.class }}" aria-hidden="true"></span>{{ look.label }}</span>
+        {% if run.status == 'running' and run.totalRows %}
+            <progress class="deb-run__progress" max="{{ run.totalRows }}" value="{{ run.rowCount ?? 0 }}" aria-label="{{ 'Progress'|t('data-export-builder') }}"></progress>
+            <span class="light">{{ '{done, number} of {total, number}'|t('data-export-builder', {done: run.rowCount ?? 0, total: run.totalRows}) }}</span>
+        {% elseif not active and run.rowCount is not null %}
+            <span class="light">{{ '{count, plural, =1{1 row} other{# rows}}'|t('data-export-builder', {count: run.rowCount}) }}</span>
+        {% endif %}
+        {% if downloadUrl %}
+            <a class="btn small" href="{{ downloadUrl }}" download>{{ 'Download'|t('data-export-builder') }}<span class="visually-hidden"> {{ run.fileName }}</span></a>
+        {% endif %}
+        {% if run.status == 'completed' and run.storageType == 'volume' and not run.isDownloadable() %}
+            <span class="light">{{ 'Saved in the volume'|t('data-export-builder') }}</span>
+        {% endif %}
+        {% if run.status == 'failed' and currentUser.can('runDataExports') %}
+            <button type="button" class="btn small" data-deb-retry="{{ run.id }}">{{ 'Try again'|t('data-export-builder') }}</button>
+        {% endif %}
+    </div>
+    {% if run.finishedAt and not active %}
+        <div class="deb-run__time light smalltext">{{ run.finishedAt|datetime('short') }}</div>
+    {% endif %}
+    {% if run.errorMessage and not active %}
+        <p class="deb-run__message {{ run.status == 'failed' ? 'error' : 'light' }}">{{ run.errorMessage }}</p>
+    {% endif %}
+</div>

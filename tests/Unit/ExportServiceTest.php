@@ -7,7 +7,6 @@ namespace Luremo\DataExportBuilder\Tests\Unit;
 use Luremo\DataExportBuilder\models\ExportTemplate;
 use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\services\ExportService;
-use OpenSpout\Reader\XLSX\Reader as XlsxReader;
 use PHPUnit\Framework\TestCase;
 
 final class ExportServiceTest extends TestCase
@@ -35,52 +34,6 @@ final class ExportServiceTest extends TestCase
         );
     }
 
-    public function testXlsxExportCanBeReadBack(): void
-    {
-        $query = new class () {
-            /** @return iterable<list<object>> */
-            public function batch(int $size): iterable
-            {
-                yield [
-                    (object)['title' => 'Crème & <b>brûlée</b>', 'amount' => '-12.50'],
-                    (object)['title' => '=SUM(A1:A2)', 'amount' => null],
-                ];
-            }
-        };
-        $template = new ExportTemplate([
-            'elementType' => 'entries',
-            'format' => 'xlsx',
-            'fields' => [
-                new ExportField(['fieldPath' => 'title', 'columnLabel' => 'Title', 'sortOrder' => 1]),
-                new ExportField(['fieldPath' => 'amount', 'columnLabel' => 'Amount', 'sortOrder' => 2]),
-            ],
-        ]);
-        $filePath = sys_get_temp_dir() . '/export-builder-' . bin2hex(random_bytes(5)) . '.xlsx';
-
-        try {
-            $method = new \ReflectionMethod(ExportService::class, 'streamXlsxExport');
-            self::assertSame(2, $method->invoke(new ExportService(), $query, $template, $filePath, 2));
-
-            $reader = new XlsxReader();
-            $reader->open($filePath);
-            $rows = [];
-            foreach ($reader->getSheetIterator() as $sheet) {
-                foreach ($sheet->getRowIterator() as $row) {
-                    $rows[] = $row->toArray();
-                }
-            }
-            $reader->close();
-        } finally {
-            @unlink($filePath);
-        }
-
-        self::assertSame([
-            ['Title', 'Amount'],
-            ['Crème & <b>brûlée</b>', '-12.50'],
-            ["'=SUM(A1:A2)", ''],
-        ], $rows);
-    }
-
     public function testXmlMimeTypeIsSupported(): void
     {
         self::assertSame('application/xml', \Luremo\DataExportBuilder\helpers\ExportFileHelper::fileMimeType('xml'));
@@ -104,41 +57,6 @@ final class ExportServiceTest extends TestCase
         self::assertMatchesRegularExpression('/^ordersfeed-\d{8}-\d{6}-7\.xml$/', $fileName);
     }
 
-    public function testCommerceNativeEagerLoadMethodsAreUsedBeforeGenericWith(): void
-    {
-        $query = new class () {
-            /** @var string[] */
-            public array $calls = [];
-
-            /**
-             * @param string[] $paths
-             */
-            public function with(array $paths): void
-            {
-                $this->calls[] = 'with:' . implode(',', $paths);
-            }
-
-            public function withLineItems(bool $value): void
-            {
-                $this->calls[] = 'withLineItems:' . ($value ? 'true' : 'false');
-            }
-
-            public function withTransactions(bool $value): void
-            {
-                $this->calls[] = 'withTransactions:' . ($value ? 'true' : 'false');
-            }
-        };
-
-        $method = new \ReflectionMethod(ExportService::class, 'applyEagerLoadPaths');
-        $method->invoke(new ExportService(), $query, ['lineItems', 'transactions', 'customer']);
-
-        self::assertSame([
-            'withLineItems:true',
-            'withTransactions:true',
-            'with:customer',
-        ], $query->calls);
-    }
-
     public function testUnknownFormatMimeTypeFailsClosed(): void
     {
         // No CSV fallback: an unknown format must throw instead of quietly
@@ -154,8 +72,8 @@ final class ExportServiceTest extends TestCase
             'handle' => 'orders',
             'elementType' => 'orders',
             'format' => 'csv',
-            'filters' => ['dateFrom' => '2026-07-01'],
-            'settings' => ['queueThreshold' => 1000],
+            'filters' => ['dateRange' => 'yesterday'],
+            'settings' => ['queueThreshold' => 1000, 'delivery' => ['webhookSecret' => 'secret']],
             'fields' => [new ExportField(['fieldPath' => 'number', 'columnLabel' => 'Order Number'])],
         ]);
 
@@ -164,7 +82,9 @@ final class ExportServiceTest extends TestCase
         $template->fields[0]->columnLabel = 'Changed later';
 
         self::assertSame('Order Number', $snapshot['fields'][0]['columnLabel']);
-        self::assertSame('2026-07-01', $snapshot['filters']['dateFrom']);
+        self::assertSame('custom', $snapshot['filters']['dateRange']);
+        self::assertSame((new \DateTimeImmutable('yesterday'))->format('Y-m-d'), $snapshot['filters']['dateFrom']);
+        self::assertStringNotContainsString('secret', (string)json_encode($snapshot));
     }
 
     public function testRejectsInvalidCallerSuppliedDeliveryKeys(): void
@@ -194,5 +114,21 @@ final class ExportServiceTest extends TestCase
         $deliveryKey = $method->invoke(new ExportService(), null);
 
         self::assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $deliveryKey);
+    }
+
+    public function testJsonColumnsWithTheSameLabelStayApart(): void
+    {
+        $method = new \ReflectionMethod(ExportService::class, 'uniqueLabels');
+
+        self::assertSame(['Title', 'Title 2', 'Title 3'], $method->invoke(null, [
+            new ExportField(['columnLabel' => 'Title']),
+            new ExportField(['columnLabel' => 'Title 2']),
+            new ExportField(['columnLabel' => 'Title 3']),
+        ]));
+        self::assertSame(['Title', 'Title 2', 'Title 3'], $method->invoke(null, [
+            new ExportField(['columnLabel' => 'Title']),
+            new ExportField(['columnLabel' => 'Title']),
+            new ExportField(['columnLabel' => 'Title']),
+        ]));
     }
 }

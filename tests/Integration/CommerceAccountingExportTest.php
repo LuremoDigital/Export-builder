@@ -5,161 +5,174 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\Tests\Integration;
 
 use Craft;
-use Luremo\DataExportBuilder\models\ExportField;
+use craft\commerce\elements\Order;
+use craft\commerce\enums\LineItemType;
+use craft\commerce\models\OrderAdjustment;
+use craft\commerce\models\Transaction;
+use craft\commerce\Plugin as Commerce;
+use craft\elements\Address;
+use craft\helpers\Db;
 use Luremo\DataExportBuilder\models\ExportTemplate;
-use Luremo\DataExportBuilder\Plugin;
-use PHPUnit\Framework\TestCase;
 
-final class CommerceAccountingExportTest extends TestCase
+final class CommerceAccountingExportTest extends IntegrationTestCase
 {
-    public function testGoldenAccountingCsvHasExactColumnsAndCells(): void
+    private const PERIOD = ['dateRange' => 'custom', 'dateField' => 'dateOrdered', 'dateFrom' => '2016-06-15', 'dateTo' => '2016-06-15'];
+
+    private Order $order;
+    private Order $cart;
+
+    protected function setUp(): void
     {
-        $csv = $this->runAccountingExport('2026-06-15', '2026-06-15');
-        $golden = file_get_contents(__DIR__ . '/../fixtures/accounting-export-golden.csv');
-        self::assertNotFalse($golden);
+        if (!class_exists(Commerce::class) || !Craft::$app->getPlugins()->isPluginEnabled('commerce')) {
+            self::markTestSkipped('Craft Commerce is not installed.');
+        }
 
-        $actualRows = $this->parseCsv($csv);
-        $goldenRows = $this->parseCsv($golden);
-
-        self::assertSame($goldenRows[0], $actualRows[0], 'Accounting column order changed.');
-        self::assertSame($goldenRows, $actualRows, 'Accounting cell values changed.');
+        $this->order = $this->createOrder('ACC-' . bin2hex(random_bytes(4)));
+        $this->cart = new Order(['number' => bin2hex(random_bytes(16)), 'email' => 'cart@example.test']);
+        self::assertTrue(Craft::$app->getElements()->saveElement($this->cart, false));
     }
 
-    public function testNoMatchingOrdersProducesHeaderOnlyCsv(): void
+    protected function tearDown(): void
     {
-        $rows = $this->parseCsv($this->runAccountingExport('2030-01-01', '2030-01-01'));
+        foreach ([$this->order ?? null, $this->cart ?? null] as $order) {
+            if ($order !== null) {
+                Craft::$app->getElements()->deleteElement($order, true);
+            }
+        }
+
+        parent::tearDown();
+    }
+
+    public function testAccountingCsvHasTheExpectedColumnsAndCells(): void
+    {
+        $golden = file_get_contents(__DIR__ . '/../fixtures/accounting-export-golden.csv');
+        $rows = $this->csvRows($this->runExport($this->accountingTemplate(self::PERIOD)));
+
+        self::assertSame($this->order->number, $rows[1][0]);
+        $rows[1][0] = 'ACC-1001';
+        self::assertSame($this->parseCsv((string)$golden), $rows);
+    }
+
+    public function testAPeriodWithoutOrdersGivesOnlyTheHeader(): void
+    {
+        $rows = $this->csvRows($this->runExport($this->accountingTemplate(['dateFrom' => '2015-01-01', 'dateTo' => '2015-01-01'] + self::PERIOD)));
 
         self::assertCount(1, $rows);
         self::assertSame('Order Number', $rows[0][0]);
-        self::assertSame('Line Item Totals', $rows[0][18]);
     }
 
-    public function testOrderQueryExcludesCarts(): void
+    public function testCompletedOnlyLeavesOutCarts(): void
     {
-        $plugin = Plugin::getInstance();
-        self::assertInstanceOf(Plugin::class, $plugin);
-        $completedQuery = $plugin->get('exports')->buildSourceQuery(new ExportTemplate([
+        $numbers = fn(bool $completedOnly): array => array_column($this->csvRows($this->runExport($this->template([
             'elementType' => 'orders',
-            'filters' => ['completedOnly' => true],
+            'filters' => ['completedOnly' => $completedOnly],
+            'fields' => [['fieldPath' => 'number']],
+        ]))), 0);
+
+        self::assertContains($this->cart->number, $numbers(false));
+        self::assertNotContains($this->cart->number, $numbers(true));
+    }
+
+    public function testABlankRequiredColumnIsReportedOnTheRun(): void
+    {
+        $run = $this->runExport($this->template([
+            'elementType' => 'orders',
+            'filters' => self::PERIOD,
+            'fields' => [['fieldPath' => 'couponCode', 'columnLabel' => 'Coupon', 'settings' => ['warnWhenBlank' => '1']]],
         ]));
-        $allOrdersQuery = $plugin->get('exports')->buildSourceQuery(new ExportTemplate([
+
+        self::assertStringContainsString('Coupon', (string)$run->errorMessage);
+    }
+
+    public function testConditionsOnAnOrder(): void
+    {
+        $count = fn(array ...$conditions): int => $this->runExport($this->template([
             'elementType' => 'orders',
+            'filters' => self::PERIOD + ['fieldConditions' => $conditions],
+            'fields' => [['fieldPath' => 'number']],
+        ]))->rowCount;
+        $rule = static fn(string $field, string $operator, string $value): array => compact('field', 'operator', 'value');
+
+        self::assertSame(1, $count($rule('number', 'contains', substr($this->order->number, 2, 6))));
+        self::assertSame(1, $count($rule('couponCode', 'neq', 'SUMMER')));
+        self::assertSame(1, $count($rule('totalPrice', 'gt', '40'), $rule('totalPrice', 'lt', '50')));
+        self::assertSame(0, $count($rule('totalPrice', 'gt', '48'), $rule('totalPrice', 'lt', '50')));
+    }
+
+    /** @param array<string, mixed> $filters */
+    private function accountingTemplate(array $filters): ExportTemplate
+    {
+        $presets = array_column($this->plugin()->get('presets')->getPresetsForElementType('orders'), null, 'handle');
+
+        return $this->template([
+            'elementType' => 'orders',
+            'filters' => $filters + $presets['commerce-accounting']['filters'],
+            'fields' => array_map(static fn(array $field): array => [
+                'fieldPath' => $field['path'],
+                'columnLabel' => $field['label'],
+                'settings' => $field['settings'] ?? [],
+            ], $presets['commerce-accounting']['fields']),
+        ]);
+    }
+
+    private function createOrder(string $number): Order
+    {
+        $commerce = Commerce::getInstance();
+        $elements = Craft::$app->getElements();
+        $order = new Order(['number' => $number, 'email' => 'demo@example.test', 'currency' => 'USD', 'paymentCurrency' => 'USD']);
+        $order->setRecalculationMode(Order::RECALCULATION_MODE_NONE);
+        $order->setBillingAddress(new Address([
+            'title' => 'Billing',
+            'fullName' => 'Ada Lovelace',
+            'countryCode' => 'NL',
+            'locality' => 'Amsterdam',
         ]));
+        self::assertTrue($elements->saveElement($order, false));
 
-        self::assertTrue($completedQuery->isCompleted);
-        self::assertNull($allOrdersQuery->isCompleted);
+        $order->setLineItems(array_map(static fn(array $item) => $commerce->getLineItems()->create($order, [
+            'sku' => $item[0],
+            'description' => $item[1],
+            'qty' => $item[2],
+            'price' => $item[3],
+            'taxCategoryId' => $commerce->getTaxCategories()->getDefaultTaxCategory()->id,
+            'shippingCategoryId' => $commerce->getShippingCategories()->getDefaultShippingCategory($order->storeId)->id,
+        ], LineItemType::Custom), [['CHAIN-02', 'Gold Chain', 1, 20.0], ['RING-01', 'Silver Ring', 2, 10.0]]));
+        $order->setAdjustments(array_map(static fn(array $adjustment) => new OrderAdjustment([
+            'type' => $adjustment[0],
+            'name' => $adjustment[0],
+            'description' => '',
+            'amount' => $adjustment[1],
+            'orderId' => $order->id,
+        ]), [['discount', -5.0], ['shipping', 4.0], ['tax', 8.19]]));
+        self::assertTrue($elements->saveElement($order, false));
+        // Commerce lists the newest line item first, and these were made in the same second.
+        Db::update('{{%commerce_lineitems}}', ['dateCreated' => '2016-06-15 09:00:00'], ['orderId' => $order->id, 'sku' => 'CHAIN-02']);
+
+        $order->isCompleted = true;
+        $order->dateOrdered = new \DateTime('2016-06-15 12:00:00');
+        $order->orderStatusId = $commerce->getOrderStatuses()->getDefaultOrderStatusId($order->storeId);
+        self::assertTrue($elements->saveElement($order, false));
+
+        $gateway = $commerce->getGateways()->getAllGateways()->first();
+        self::assertNotNull($gateway);
+        $order->gatewayId = $gateway->id;
+        $purchase = $this->saveTransaction($order, null, 'purchase', 'success', 'pay_1', 47.19);
+        $this->saveTransaction($order, $purchase, 'refund', 'failed', 're_failed', 7.0);
+        $this->saveTransaction($order, $purchase, 'refund', 'success', 're_1', 7.0);
+
+        return $order;
     }
 
-    public function testMarkedBlankFieldWarnsWithActualRunId(): void
+    private function saveTransaction(Order $order, ?Transaction $parent, string $type, string $status, string $reference, float $amount): Transaction
     {
-        $plugin = Plugin::getInstance();
-        self::assertInstanceOf(Plugin::class, $plugin);
-        $template = new ExportTemplate([
-            'name' => 'Accounting Warning Fixture',
-            'handle' => 'accounting-warning-' . bin2hex(random_bytes(5)),
-            'elementType' => 'orders',
-            'format' => 'csv',
-            'filters' => ['dateFrom' => '2026-06-15', 'dateTo' => '2026-06-15'],
-            'settings' => ['queueThreshold' => 1000],
-            'fields' => [new ExportField([
-                'fieldPath' => 'missingRequiredValue',
-                'columnLabel' => 'Customer Email',
-                'settings' => ['warnWhenBlank' => true],
-            ])],
-        ]);
-        self::assertTrue($plugin->get('templates')->saveTemplate($template));
+        $transactions = Commerce::getInstance()->getTransactions();
+        $transaction = $transactions->createTransaction($parent === null ? $order : null, $parent, $type);
+        $transaction->status = $status;
+        $transaction->reference = $reference;
+        $transaction->amount = $transaction->paymentAmount = $amount;
+        self::assertTrue($transactions->saveTransaction($transaction));
+        Db::update('{{%commerce_transactions}}', ['dateCreated' => Db::prepareDateForDb(new \DateTime('2016-06-20 09:30:00'))], ['id' => $transaction->id]);
 
-        $run = $plugin->get('exports')->runTemplate($template, 1);
-        $messages = array_column(array_filter(
-            Craft::getLogger()->messages,
-            static fn(array $message): bool => ($message[2] ?? null) === 'data-export-builder'
-        ), 0);
-
-        self::assertSame('completed', $run->status);
-        self::assertContains(
-            sprintf('Accounting export field "Customer Email" was blank for 1 of 1 rows (run ID: %d).', $run->id),
-            $messages
-        );
-    }
-
-    public function testPresetFieldSettingsSurviveSaveAndReload(): void
-    {
-        $plugin = Plugin::getInstance();
-        self::assertInstanceOf(Plugin::class, $plugin);
-        $template = $plugin->get('templates')->createTemplateFromRequest([
-            'name' => 'Accounting Settings Fixture',
-            'handle' => 'accounting-settings-' . bin2hex(random_bytes(5)),
-            'elementType' => 'orders',
-            'format' => 'csv',
-            'fields' => [[
-                'fieldPath' => 'lineItems.sku',
-                'columnLabel' => 'Line Item SKUs',
-                'settings' => ['separator' => ' | ', 'warnWhenBlank' => '1'],
-            ]],
-        ]);
-
-        self::assertTrue($plugin->get('templates')->saveTemplate($template));
-        $reloaded = $plugin->get('templates')->getTemplateById((int)$template->id);
-
-        self::assertNotNull($reloaded);
-        self::assertSame([
-            'separator' => ' | ',
-            'warnWhenBlank' => true,
-        ], $reloaded->fields[0]->settings);
-    }
-
-    private function runAccountingExport(string $dateFrom, string $dateTo): string
-    {
-        $plugin = Plugin::getInstance();
-        self::assertInstanceOf(Plugin::class, $plugin);
-        $preset = $plugin->get('presets')->getPresetsForElementType('orders')[1];
-
-        $template = new ExportTemplate([
-            'name' => 'Accounting Integration Fixture',
-            'handle' => 'accounting-integration-' . bin2hex(random_bytes(5)),
-            'elementType' => 'orders',
-            'format' => 'csv',
-            'filters' => compact('dateFrom', 'dateTo'),
-            'settings' => ['queueThreshold' => 1000],
-            'fields' => array_map(
-                static fn(array $field, int $index): ExportField => new ExportField([
-                    'fieldPath' => $field['path'],
-                    'columnLabel' => $field['label'],
-                    'sortOrder' => $index + 1,
-                    'settings' => $field['settings'] ?? [],
-                ]),
-                $preset['fields'],
-                array_keys($preset['fields'])
-            ),
-        ]);
-
-        self::assertTrue($plugin->get('templates')->saveTemplate($template));
-        $run = $plugin->get('exports')->runTemplate($template, 1);
-        self::assertSame('completed', $run->status, $run->errorMessage ?? 'Export failed.');
-        self::assertNotNull($run->filePath);
-
-        $csv = file_get_contents($run->filePath);
-        self::assertNotFalse($csv);
-
-        return $csv;
-    }
-
-    /**
-     * @return list<list<string|null>>
-     */
-    private function parseCsv(string $csv): array
-    {
-        $stream = fopen('php://memory', 'r+');
-        self::assertNotFalse($stream);
-        fwrite($stream, $csv);
-        rewind($stream);
-
-        $rows = [];
-        while (($row = fgetcsv($stream)) !== false) {
-            $rows[] = $row;
-        }
-        fclose($stream);
-
-        return $rows;
+        return $transaction;
     }
 }

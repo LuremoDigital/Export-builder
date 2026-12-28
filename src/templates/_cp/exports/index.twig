@@ -1,81 +1,101 @@
 {% extends "_layouts/cp" %}
 
-{% set title = "Exports" %}
+{% set title = "Exports"|t('data-export-builder') %}
 
 {% block actionButton %}
-    <a class="btn submit add icon" href="{{ cpUrl('data-export-builder/exports/new') }}">New Export Template</a>
+    {% if canManage %}
+        <form method="post" accept-charset="UTF-8" enctype="multipart/form-data" data-deb-import>
+            {{ csrfInput() }}
+            {{ actionInput('data-export-builder/templates/import') }}
+            <input type="file" id="deb-import" class="visually-hidden" name="templateFile" accept="application/json,.json" tabindex="-1" aria-hidden="true">
+            <button type="button" class="btn">{{ 'Import settings'|t('data-export-builder') }}</button>
+        </form>
+        <a class="btn submit add icon" href="{{ cpUrl('data-export-builder/exports/new') }}">{{ 'New export'|t('data-export-builder') }}</a>
+    {% endif %}
 {% endblock %}
 
 {% block content %}
-    <div class="deb-card">
-        <form method="post" accept-charset="UTF-8" enctype="multipart/form-data" class="deb-row-actions">
-            {{ csrfInput() }}
-            {{ actionInput('data-export-builder/templates/import') }}
-            <input type="file" name="templateFile" accept="application/json,.json">
-            <button type="submit" class="btn">Import Template</button>
-        </form>
-    </div>
+    {% if true in overdue %}
+        {% include 'data-export-builder/_cp/exports/_includes/overdue' %}
+    {% endif %}
 
     {% if templates is empty %}
         <div class="zilch">
-            <p>No export templates yet.</p>
-            <p><a class="btn submit add icon" href="{{ cpUrl('data-export-builder/exports/new') }}">Create your first export template</a></p>
+            {% if canManage %}
+                <p>{{ 'Set up an export once and run it whenever you need the file.'|t('data-export-builder') }}</p>
+                <p><a class="btn submit add icon" href="{{ cpUrl('data-export-builder/exports/new') }}">{{ 'New export'|t('data-export-builder') }}</a></p>
+            {% else %}
+                <p>{{ 'There are no exports yet.'|t('data-export-builder') }}</p>
+            {% endif %}
         </div>
     {% else %}
-        <div class="tableview">
+        <div class="tableview tablepane deb-table">
             <table class="data fullwidth">
                 <thead>
                     <tr>
-                        <th>Name</th>
-                        <th>Element Type</th>
-                        <th>Format</th>
-                        <th>Last Run</th>
-                        <th>Schedule</th>
-                        <th></th>
+                        <th scope="col">{{ 'Name'|t('data-export-builder') }}</th>
+                        <th scope="col">{{ 'Data'|t('data-export-builder') }}</th>
+                        <th scope="col">{{ 'Format'|t('data-export-builder') }}</th>
+                        <th scope="col">{{ 'Last run'|t('data-export-builder') }}</th>
+                        <th scope="col">{{ 'Next run'|t('data-export-builder') }}</th>
+                        <th scope="col"><span class="visually-hidden">{{ 'Actions'|t('data-export-builder') }}</span></th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for template in templates %}
-                        {% set schedule = template.settings.schedule ?? {} %}
-                        {% set isScheduled = schedule.enabled ?? false %}
+                    {% for key, template in templates %}
+                        {% set run = runs[template.id] ?? null %}
+                        {% set editUrl = cpUrl('data-export-builder/exports/' ~ template.id) %}
                         <tr>
+                            <th scope="row"><a class="cell-bold" href="{{ editUrl }}">{{ template.name }}</a></th>
+                            <td>{{ elementTypes[template.elementType] ?? template.elementType }}</td>
+                            <td>{{ template.format|upper }}</td>
                             <td>
-                                <a class="go" href="{{ cpUrl('data-export-builder/exports/' ~ template.id) }}">{{ template.name }}</a>
-                                <div class="light code">{{ template.handle }}</div>
+                                <div data-deb-latest="{{ template.id }}">
+                                    {% if run %}
+                                        {% include 'data-export-builder/_cp/exports/_includes/run-status' %}
+                                    {% else %}
+                                        <span class="light">{{ 'Never'|t('data-export-builder') }}</span>
+                                    {% endif %}
+                                </div>
                             </td>
-                            <td>{{ template.elementType|title }}</td>
-                            <td><span class="status green"></span>{{ template.format|upper }}</td>
-                            <td>{{ template.lastRunAt ? template.lastRunAt|datetime('short') : 'Never' }}</td>
-                            <td>{{ isScheduled ? (schedule.frequency ?? 'daily')|title : 'Manual' }}</td>
-                            <td class="nowrap rightalign">
-                                <div class="deb-row-actions">
-                                <a class="btn small deb-btn deb-btn--edit" href="{{ cpUrl('data-export-builder/exports/' ~ template.id) }}">Edit</a>
-                                <a class="btn small" href="{{ cpUrl('data-export-builder/exports/' ~ template.id ~ '/export-config') }}">Export</a>
-                                <form method="post" action="{{ cpUrl('data-export-builder/exports/' ~ template.id ~ '/run') }}" class="inline">
-                                    {{ csrfInput() }}
-                                    <button type="submit" class="btn small deb-btn deb-btn--run">Run</button>
-                                </form>
-                                <form method="post" accept-charset="UTF-8" class="inline" onsubmit="return confirm('Delete this export template and its run history?');">
-                                    {{ csrfInput() }}
-                                    {{ actionInput('data-export-builder/templates/delete') }}
-                                    {{ hiddenInput('templateId', template.id) }}
-                                    <button type="submit" class="btn small deb-btn deb-btn--danger">Delete</button>
-                                </form>
+                            <td class="nowrap">
+                                {%- if overdue[key] -%}
+                                    <span class="error">{{ 'Overdue'|t('data-export-builder') }}</span>
+                                {%- elseif nextRuns[key] -%}
+                                    {{ nextRuns[key]|datetime('short') }}
+                                {%- else -%}
+                                    <span class="light">{{ 'By hand'|t('data-export-builder') }}</span>
+                                {%- endif -%}
+                            </td>
+                            <td>
+                                <div class="flex flex-nowrap deb-actions">
+                                    {% if canRun %}
+                                        <button type="button" class="btn" data-deb-start="{{ template.id }}">{{ 'Run'|t('data-export-builder') }}<span class="visually-hidden"> {{ template.name }}</span></button>
+                                    {% endif %}
+                                    {% if canManage %}
+                                        {{ disclosureMenu([
+                                            {label: 'Edit'|t('data-export-builder'), icon: 'edit', url: editUrl},
+                                            {label: 'Duplicate'|t('data-export-builder'), icon: 'clone', action: 'data-export-builder/templates/duplicate', params: {templateId: template.id}},
+                                            {label: 'Export settings'|t('data-export-builder'), icon: 'download', url: cpUrl('data-export-builder/exports/' ~ template.id ~ '/export-config')},
+                                            {
+                                                label: 'Delete'|t('data-export-builder'),
+                                                icon: 'trash',
+                                                destructive: true,
+                                                action: 'data-export-builder/templates/delete',
+                                                params: {templateId: template.id},
+                                                confirm: 'Delete “{name}”, its history and its files?'|t('data-export-builder', {name: template.name}),
+                                            },
+                                        ], {
+                                            buttonAttributes: {class: ['btn', 'action-btn'], title: 'Actions'|t('data-export-builder')},
+                                            hiddenLabel: 'Actions for {name}'|t('data-export-builder', {name: template.name}),
+                                        }) }}
+                                    {% endif %}
                                 </div>
                             </td>
                         </tr>
                     {% endfor %}
                 </tbody>
             </table>
-        </div>
-    {% endif %}
-
-    {% if not (isProEdition ?? false) %}
-        <div class="deb-card deb-card--subtle">
-            <div class="deb-card__header">
-                <h2>Upgrade to Pro</h2>
-                <p>Unlock XLSX exports, custom queue thresholds, scheduled runs, delivery workflows, and Commerce export types.</p>
-            </div>
         </div>
     {% endif %}
 {% endblock %}

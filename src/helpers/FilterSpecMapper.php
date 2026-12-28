@@ -14,7 +14,7 @@ final class FilterSpecMapper
      * @return array{
      *     statuses:string[],
      *     keyword:string,
-     *     fieldConditions:array<int, array{field:string,operator:string,value:string,param:string}>,
+     *     fieldConditions:array<int, array{field:string,operator:string,value:string,param:string|bool|array}>,
      *     relations:array<int, array{field:string,targetIds:int[]}>
      * }
      */
@@ -32,6 +32,37 @@ final class FilterSpecMapper
             'fieldConditions' => self::normalizeFieldConditions($filters['fieldConditions'] ?? [], $filterableFields),
             'relations' => self::normalizeRelations($filters['relations'] ?? [], $relationFields),
         ];
+    }
+
+    /**
+     * Names the filters that toPlan() had to leave out, because a field, status or operator
+     * is gone or a value does not fit.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $plan
+     * @param array<string, string> $labels field handle => label
+     * @return string[]
+     */
+    public static function unusable(array $filters, array $plan, array $labels): array
+    {
+        $names = array_diff(is_array($filters['statuses'] ?? null) ? $filters['statuses'] : [], $plan['statuses']);
+
+        foreach (['fieldConditions', 'relations'] as $kind) {
+            $used = $plan[$kind];
+            foreach (is_array($filters[$kind] ?? null) ? $filters[$kind] : [] as $row) {
+                $match = array_filter($used, static fn(array $item): bool => $item['field'] === ($row['field'] ?? null)
+                    && ($kind === 'relations'
+                        ? $item['targetIds'] === ($row['targetIds'] ?? null)
+                        : $item['operator'] === ($row['operator'] ?? null) && $item['value'] === ($row['value'] ?? null)));
+
+                if ($match === []) {
+                    $handle = (string)($row['field'] ?? '');
+                    $names[] = $labels[$handle] ?? $handle;
+                }
+            }
+        }
+
+        return array_values(array_unique($names));
     }
 
     /**
@@ -60,20 +91,21 @@ final class FilterSpecMapper
 
     /**
      * @param array<int, array<string, mixed>> $filterableFields
-     * @return array<int, array{field:string,operator:string,value:string,param:string}>
+     * @return array<int, array{field:string,operator:string,value:string,param:string|bool|array}>
      */
     public static function normalizeFieldConditions(mixed $value, array $filterableFields): array
     {
         $allowed = [];
         foreach ($filterableFields as $field) {
             $handle = trim((string)($field['handle'] ?? ''));
+            $type = (string)($field['type'] ?? 'text');
             $operators = array_values(array_filter(array_map(
                 static fn(mixed $operator): string => trim((string)(is_array($operator) ? ($operator['value'] ?? '') : $operator)),
                 is_array($field['operators'] ?? null) ? $field['operators'] : []
             )));
 
             if ($handle !== '' && AdvancedFilterHelper::isSafeHandle($handle) && $operators !== []) {
-                $allowed[$handle] = $operators;
+                $allowed[$handle] = ['operators' => $operators, 'type' => $type];
             }
         }
 
@@ -91,11 +123,11 @@ final class FilterSpecMapper
             $operator = trim((string)($row['operator'] ?? ''));
             $rawValue = trim((string)($row['value'] ?? ''));
 
-            if (!isset($allowed[$field]) || !in_array($operator, $allowed[$field], true)) {
+            if (!isset($allowed[$field]) || !in_array($operator, $allowed[$field]['operators'], true)) {
                 continue;
             }
 
-            $param = AdvancedFilterHelper::queryParamForCondition($operator, $rawValue);
+            $param = AdvancedFilterHelper::queryParamForCondition($operator, $rawValue, $allowed[$field]['type']);
             if ($param === null) {
                 continue;
             }
@@ -103,7 +135,7 @@ final class FilterSpecMapper
             $conditions[] = [
                 'field' => $field,
                 'operator' => $operator,
-                'value' => $operator === AdvancedFilterHelper::OP_NOT_EMPTY ? '' : $rawValue,
+                'value' => AdvancedFilterHelper::needsValue($operator) ? $rawValue : '',
                 'param' => $param,
             ];
         }
@@ -157,7 +189,7 @@ final class FilterSpecMapper
     /**
      * @return int[]
      */
-    private static function normalizeTargetIds(mixed $value): array
+    public static function normalizeTargetIds(mixed $value): array
     {
         if (is_string($value)) {
             $value = preg_split('/[\s,]+/', $value) ?: [];

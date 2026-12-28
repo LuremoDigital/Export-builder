@@ -7,17 +7,25 @@ namespace Luremo\DataExportBuilder\services;
 use Craft;
 use craft\base\Component;
 use craft\elements\Asset;
+use craft\helpers\App;
 use craft\helpers\FileHelper;
+use craft\helpers\UrlHelper;
 use craft\models\VolumeFolder;
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\GuzzleException;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\helpers\WebhookUrlHelper;
 use Luremo\DataExportBuilder\models\ExportRun;
 use Luremo\DataExportBuilder\models\ExportTemplate;
+use Luremo\DataExportBuilder\Plugin;
 use yii\base\Exception;
+use yii\base\UserException;
 
 final class DeliveryService extends Component
 {
+    /** Most mail servers refuse larger messages. */
+    private const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
     /**
      * @return array{emailRecipients:array<int,string>,emailSubject:string,webhookUrl:string,webhookSecret:string,remoteVolumeUid:string,remoteSubpath:string,keepLocalCopy:bool}
      */
@@ -40,15 +48,44 @@ final class DeliveryService extends Component
     }
 
     /**
+     * The settings with environment variables filled in.
+     */
+    private function resolveSettings(array $settings): array
+    {
+        $delivery = $this->normalizeSettings($settings);
+        $delivery['emailRecipients'] = self::parseEmails($delivery['emailRecipients']);
+        $delivery['webhookUrl'] = trim((string)App::parseEnv($delivery['webhookUrl']));
+        $delivery['webhookSecret'] = (string)App::parseEnv($delivery['webhookSecret']);
+
+        return $delivery;
+    }
+
+    /**
+     * Fills in environment variables. One variable may hold several addresses.
+     *
+     * @param string[] $emails
+     * @return string[]
+     */
+    public static function parseEmails(array $emails): array
+    {
+        $parsed = [];
+        foreach ($emails as $email) {
+            array_push($parsed, ...(preg_split('/[\s,;]+/', (string)App::parseEnv($email), -1, PREG_SPLIT_NO_EMPTY) ?: []));
+        }
+
+        return array_values(array_unique($parsed));
+    }
+
+    /**
      * @return array<int, array{label:string,value:string}>
      */
     public function getVolumeOptions(): array
     {
-        $options = [['label' => 'Keep files local only', 'value' => '']];
+        $options = [['label' => Plugin::t('Do not copy to a volume'), 'value' => '']];
 
         foreach (Craft::$app->getVolumes()->getAllVolumes() as $volume) {
             $options[] = [
-                'label' => $volume->name,
+                'label' => Craft::t('site', $volume->name),
                 'value' => $volume->uid,
             ];
         }
@@ -57,53 +94,72 @@ final class DeliveryService extends Component
     }
 
     /**
-     * @return array{storageType:string,keepLocalCopy:bool}
-     * @throws Exception
+     * Sends the file everywhere it has to go. A channel that fails does not stop the others.
+     *
+     * @return array{storageType:string,keepLocalCopy:bool,errors:string[]}
      */
     public function deliverRun(ExportTemplate $template, ExportRun $run): array
     {
-        $settings = $this->normalizeSettings($template->settings);
+        $settings = $this->resolveSettings($template->settings);
+        $channels = array_filter([
+            'webhook' => $settings['webhookUrl'] !== '' ? fn() => $this->sendWebhook($template, $run, $settings) : null,
+            'email' => $settings['emailRecipients'] !== [] ? fn() => $this->sendEmail($template, $run, $settings) : null,
+            'volume' => $settings['remoteVolumeUid'] !== ''
+                ? fn() => $this->uploadToVolume($run, $settings['remoteVolumeUid'], $settings['remoteSubpath'])
+                : null,
+        ]);
 
-        if ($run->filePath === null || !is_file($run->filePath)) {
-            return ['storageType' => 'local', 'keepLocalCopy' => true];
+        $errors = [];
+        if ($channels !== [] && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
+            $errors[] = Plugin::t('Delivery by email, webhook or volume needs the Pro edition.');
+            $channels = [];
         }
 
-        if ($this->hasConfiguredDelivery($settings) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
-            throw new Exception('Email, webhook, and volume delivery require the Pro edition.');
+        foreach ($channels as $name => $send) {
+            try {
+                $send();
+            } catch (\Throwable $exception) {
+                Craft::error($exception, 'data-export-builder');
+                $errors[] = $exception instanceof UserException ? $exception->getMessage() : match ($name) {
+                    'webhook' => Plugin::t('The webhook could not be called.'),
+                    'email' => Plugin::t('The email could not be sent.'),
+                    default => Plugin::t('The file could not be copied to the volume.'),
+                };
+            }
         }
 
-        $storageType = 'local';
-
-        if ($settings['webhookUrl'] !== '') {
-            $this->sendWebhook($template, $run, $settings);
-        }
-
-        if ($settings['emailRecipients'] !== []) {
-            $this->sendEmail($template, $run, $settings);
-        }
-
-        if ($settings['remoteVolumeUid'] !== '') {
-            $this->uploadToVolume($run, $settings['remoteVolumeUid'], $settings['remoteSubpath']);
-            $storageType = 'volume';
-        }
+        $isRemote = $settings['remoteVolumeUid'] !== '' && $errors === [];
 
         return [
-            'storageType' => $storageType,
-            'keepLocalCopy' => $settings['keepLocalCopy'] || $storageType === 'local',
+            'storageType' => $isRemote ? 'volume' : 'local',
+            'keepLocalCopy' => $settings['keepLocalCopy'] || !$isRemote,
+            'errors' => $errors,
         ];
     }
 
     /**
-     * @param array{emailRecipients:array<int,string>,emailSubject:string,webhookUrl:string,webhookSecret:string,remoteVolumeUid:string,remoteSubpath:string,keepLocalCopy:bool} $settings
+     * Tells the people who asked for it that a scheduled export failed.
      */
-    private function hasConfiguredDelivery(array $settings): bool
+    public function notifyFailure(ExportTemplate $template, string $reason): void
     {
-        return $settings['emailRecipients'] !== []
-            || $settings['emailSubject'] !== ''
-            || $settings['webhookUrl'] !== ''
-            || $settings['webhookSecret'] !== ''
-            || $settings['remoteVolumeUid'] !== ''
-            || $settings['remoteSubpath'] !== '';
+        $recipients = self::parseEmails(Plugin::$plugin->get('schedules')->normalizeSettings($template->settings)['notifyEmails']);
+        if ($recipients === [] || !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
+            return;
+        }
+
+        try {
+            Craft::$app->getMailer()->compose()
+                ->setTo($recipients)
+                ->setSubject(Plugin::t('Scheduled export failed: {name}', ['name' => $template->name]))
+                ->setTextBody(implode("\n\n", [
+                    Plugin::t('The scheduled export “{name}” failed.', ['name' => $template->name]),
+                    $reason,
+                    UrlHelper::cpUrl('data-export-builder/exports/' . $template->id),
+                ]))
+                ->send();
+        } catch (\Throwable $exception) {
+            Craft::error($exception, 'data-export-builder');
+        }
     }
 
     /**
@@ -111,31 +167,27 @@ final class DeliveryService extends Component
      */
     private function sendEmail(ExportTemplate $template, ExportRun $run, array $settings): void
     {
-        $subject = $settings['emailSubject'] !== ''
-            ? $settings['emailSubject']
-            : sprintf('Craft export ready: %s', $template->name);
+        if (filesize((string)$run->filePath) > self::MAX_ATTACHMENT_BYTES) {
+            throw new UserException(Plugin::t('The file is too large to email. Use a webhook or a volume instead.'));
+        }
 
         $message = Craft::$app->getMailer()
             ->compose()
             ->setTo($settings['emailRecipients'])
-            ->setSubject($subject)
-            ->setTextBody(sprintf(
-                "Your export \"%s\" is ready.\n\nFormat: %s\nRows: %s\nFile: %s",
-                $template->name,
-                strtoupper($run->format),
-                $run->rowCount ?? 'unknown',
-                $run->fileName ?? 'export'
-            ))
-            ->attach($run->filePath, ['fileName' => $run->fileName ?? basename($run->filePath)]);
+            ->setSubject($settings['emailSubject'] !== '' ? $settings['emailSubject'] : Plugin::t('Export ready: {name}', ['name' => $template->name]))
+            ->setTextBody(Plugin::t('The export “{name}” is attached. It has {rows, plural, =1{1 row} other{# rows}}.', [
+                'name' => $template->name,
+                'rows' => (int)$run->rowCount,
+            ]))
+            ->attach((string)$run->filePath, ['fileName' => $run->fileName]);
 
         if (!$message->send()) {
-            throw new Exception('Export email delivery failed.');
+            throw new UserException(Plugin::t('The email could not be sent.'));
         }
     }
 
     /**
      * @param array{webhookUrl:string,webhookSecret:string} $settings
-     * @throws Exception
      */
     private function sendWebhook(ExportTemplate $template, ExportRun $run, array $settings): void
     {
@@ -148,6 +200,7 @@ final class DeliveryService extends Component
             $payload = json_encode([
                 'templateId' => $template->id,
                 'templateName' => $template->name,
+                'templateHandle' => $template->handle,
                 'runId' => $run->id,
                 'format' => $run->format,
                 'rowCount' => $run->rowCount,
@@ -163,7 +216,7 @@ final class DeliveryService extends Component
                 ? '[' . $destination['address'] . ']'
                 : $destination['address'];
 
-            $response = (new Client(['timeout' => 20]))->post($settings['webhookUrl'], [
+            $response = (new Client(['connect_timeout' => 10, 'timeout' => 180]))->post($settings['webhookUrl'], [
                 'allow_redirects' => false,
                 'http_errors' => false,
                 'curl' => [CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $destination['host'], $destination['port'], $resolvedAddress)]],
@@ -189,10 +242,10 @@ final class DeliveryService extends Component
             ]);
 
             self::assertSuccessfulWebhookStatus($response->getStatusCode());
-        } catch (\Throwable $exception) {
-            Craft::error($exception, 'data-export-builder');
-
-            throw new Exception('Export webhook delivery failed.', 0, $exception);
+        } catch (\InvalidArgumentException $exception) {
+            throw new UserException($exception->getMessage(), 0, $exception);
+        } catch (GuzzleException $exception) {
+            throw new UserException(Plugin::t('The webhook could not be reached.'), 0, $exception);
         } finally {
             if (is_resource($stream)) {
                 fclose($stream);
@@ -203,7 +256,7 @@ final class DeliveryService extends Component
     private static function assertSuccessfulWebhookStatus(int $statusCode): void
     {
         if ($statusCode < 200 || $statusCode >= 300) {
-            throw new Exception(sprintf('Webhook responded with HTTP %d.', $statusCode));
+            throw new UserException(Plugin::t('The webhook answered with HTTP status {status}.', ['status' => $statusCode]));
         }
     }
 
@@ -214,7 +267,7 @@ final class DeliveryService extends Component
     {
         $volume = Craft::$app->getVolumes()->getVolumeByUid($volumeUid);
         if ($volume === null) {
-            throw new Exception(sprintf('Remote volume "%s" could not be found.', $volumeUid));
+            throw new UserException(Plugin::t('The volume to copy the file to no longer exists.'));
         }
 
         $folder = Craft::$app->getAssets()->getRootFolderByVolumeId((int)$volume->id);

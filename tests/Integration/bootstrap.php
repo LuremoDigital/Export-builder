@@ -10,3 +10,7 @@ if (!is_file($appPath . '/bootstrap.php')) {
 require $appPath . '/bootstrap.php';
 $app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/console.php';
 Craft::$app->getPlugins()->loadPlugins();
+require_once __DIR__ . '/IntegrationTestCase.php';
+
+// The tests use every feature, whatever edition the installation has.
+Luremo\DataExportBuilder\Plugin::getInstance()->edition = Luremo\DataExportBuilder\Plugin::EDITION_PRO;

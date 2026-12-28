@@ -1,189 +1,155 @@
 <p align="center">
-  <img src="./icon.svg" width="120" alt="Export Builder icon">
+  <img src="src/icon.svg" width="120" alt="Export Builder icon">
 </p>
 
 <h1 align="center">Export Builder</h1>
 
 <p align="center">
-  Saved export templates for Craft CMS — pick fields, filter precisely, schedule runs, and deliver automatically. Accounting-ready Commerce exports in Pro.
+  Exports for Craft CMS that you set up once: pick fields, see a preview, and let Craft send the file on a schedule.
 </p>
 
 <p align="center">
   <a href="https://plugins.craftcms.com/data-export-builder"><img src="https://img.shields.io/badge/Craft%20Plugin%20Store-data--export--builder-E5422B.svg" alt="Craft Plugin Store"></a>
   <img src="https://img.shields.io/badge/Craft%20CMS-5.x-E5422B.svg" alt="Craft CMS 5.x">
   <img src="https://img.shields.io/badge/PHP-8.2%2B-777BB4.svg" alt="PHP 8.2+">
-  <img src="https://img.shields.io/badge/editions-Standard%20%7C%20Pro-0EA5E9.svg" alt="Standard and Pro editions">
   <img src="https://img.shields.io/badge/license-Commercial-0F172A.svg" alt="Commercial license">
 </p>
 
 ---
 
-**Export Builder** turns exports from one-off requests into saved templates your whole team can run from the Control Panel. Craft's native element index export is fine for a quick one-time dump — Export Builder is for the exports you run more than once: month-end order reports for the bookkeeper, content audits, migration extracts, recurring feeds. Save the field selection, column names, and filters once, then run it on demand, schedule it, or let it deliver itself by email or webhook. Small exports run immediately; larger exports run through the Craft queue and stay available for download from run history.
+Craft's own export button is fine for a quick list. Export Builder is for the exports that come back: orders for the bookkeeper, form submissions for sales, a product feed for another system, a content overview before a migration. You set an export up once. After that, anyone with permission runs it with one click, or it arrives by email on its own.
 
-Built for agencies, freelancers, and in-house Craft teams that repeatedly need clean exports without turning every request into bespoke development work.
+<p align="center"><img src="docs/plugin-store/screenshots/1-exports.png" alt="The list of saved exports, with their last result and next run" width="800"></p>
 
-## Supported Element Types
+## Install
 
-| Element Type     | Standard | Pro |
-| ---------------- | :------: | :-: |
-| Entries              |    ✓     |  ✓  |
-| Users                |    ✓     |  ✓  |
-| Categories           |    ✓     |  ✓  |
-| Tags                 |    ✓     |  ✓  |
-| Assets               |    ✓     |  ✓  |
-| Formie Submissions †  |    —     |  ✓  |
-| Wheelform Submissions †|   —     |  ✓  |
-| Commerce Orders ‡    |    —     |  ✓  |
-| Commerce Products ‡  |    —     |  ✓  |
-| Commerce Variants ‡  |    —     |  ✓  |
-
-† Pro edition; available when the [Formie](https://plugins.craftcms.com/formie) or [Wheelform](https://plugins.craftcms.com/wheelform) plugin is installed and enabled.
-‡ Requires [Craft Commerce](https://plugins.craftcms.com/commerce) and the Pro edition.
-
-## Supported Output Formats
-
-| Format | Standard | Pro |
-| ------ | :------: | :-: |
-| CSV    |    ✓     |  ✓  |
-| JSON   |    ✓     |  ✓  |
-| XLSX   |    —     |  ✓  |
-| XML    |    —     |  ✓  |
-
-XML exports (Pro) follow Craft's native XML structure: the element type is the root, each exported element is an `<item>`, and selected field paths become child tags. Values are flattened to readable text the same way CSV flattens them.
-
-## Features
-
-- 📤 **Export the elements you actually use** — entries, users, categories, tags, and assets, plus Commerce orders, products, and variants in Pro.
-- 📝 **Export form submissions (Pro)** — [Formie](https://plugins.craftcms.com/formie) and [Wheelform](https://plugins.craftcms.com/wheelform) submissions, filtered by form.
-- 🧩 **Pick fields without code** — native attributes, custom fields, relation fields, and practical Matrix sub-field paths, all from one field picker.
-- 🔃 **Shape the output** — rename and reorder columns, and choose CSV, JSON, XLSX, or XML.
-- 🔍 **Filter precisely** — by section, site, form, status, keyword, relevant element date, relations, and selected field values where supported.
-- ⚡ **Commerce accounting preset (Pro)** — export one row per completed order with 19 accountant-ready columns, two-decimal totals, and line-item values joined with ` | `. Order Ops, Catalog Feed, and Inventory Feed presets are also included.
-- ♻️ **Reuse everything** — save export templates and run them again on demand.
-- 📦 **Move templates between projects** — export a saved template to JSON and import it into another Craft project.
-- ⏱️ **Scale safely** — small exports run immediately; larger ones queue and download later from run history.
-- 🧹 **Control local retention** — auto-delete completed local export files after 7, 30, or 90 days, or keep them forever.
-- 🤖 **Automate (Pro)** — schedule recurring exports and deliver them by email, webhook, or to a Craft asset volume.
-
-## Requirements
-
-- PHP 8.2+ (with the `xmlwriter` extension, enabled by default). New installations need PHP 8.4+: Composer refuses the openspout releases for older PHP versions because of [a security advisory](https://github.com/openspout/openspout/security/advisories/GHSA-84qc-g7hh-cwgg)
-- Craft CMS 5.0+
-- Craft queue configured (for larger exports)
-- Craft Commerce (optional, for order/product/variant exports)
-- Formie or Wheelform (optional, for form submission exports — Pro edition)
-
-## Installation
-
-Install from the **Plugin Store** in the Craft Control Panel (search for *Export Builder*), or with Composer:
+Install Export Builder from the Plugin Store, or with Composer:
 
 ```bash
 composer require luremo/craft-data-export-builder
 php craft plugin/install data-export-builder
 ```
 
-Then grant the plugin permissions to the right user groups.
+You need Craft CMS 5. For a new installation you also need PHP 8.4 or later: Composer blocks the older openspout versions, which work on PHP 8.2, because of [a security advisory](https://github.com/openspout/openspout/security/advisories/GHSA-84qc-g7hh-cwgg).
 
-## Quick Start
+Then give the right user groups their permissions under **Settings → Users**. See [Permissions](#permissions).
 
-1. Open **Exports** in the Craft Control Panel.
-2. Create a new export template.
-3. Choose an element type.
-4. Add the fields you want to export.
-5. Rename and reorder the selected columns.
-6. Apply filters if needed.
-7. Save the template.
-8. Run the export.
-9. Download the completed file from run history.
+## Make your first export
 
-Use **Export Template JSON** to move a saved template to another project. Importing creates a new template with the same fields, filters, and portable settings, while leaving delivery secrets and local runtime state behind.
+1. Go to **Exports → New export**.
+2. Choose a ready-made set of columns, or **Choose columns yourself**.
+3. On the **Data** tab, tick the fields you want. Rename columns, and drag them into order. The preview below shows the first rows of the file.
+4. On the **Filters** tab, choose which rows you need, for example *Last month*.
+5. On the **File and delivery** tab, choose the file format.
+6. Click **Save and run**. The file appears on the **History** tab.
 
-## Field Support
-
-The field picker includes:
-
-- native element attributes
-- common meta values like title, slug, uri, status, and dates
-- custom fields
-- relation fields
-- practical Matrix sub-field paths
-
-Dates are normalized to `Y-m-d H:i:s`. CSV output uses native `fputcsv()` escaping for commas, quotes, and multiline values. Relation values export as comma-separated readable values in CSV, and as arrays where practical in JSON.
-
-## Queue Behavior
-
-- Each template has a queue threshold.
-- Exports at or below the threshold run immediately.
-- Larger exports create a queued export run.
-- Completed runs remain downloadable from the template screen.
-- Failed runs store an error message.
-
-## Automation & Delivery (Pro)
-
-Configure automation per export template under **Settings**:
-
-- Scheduled exports are queued by running `php craft data-export-builder/scheduler/run`. When a scheduled run is due, the plugin creates a normal export run for that template.
-- **Email delivery** sends the exported file as an attachment.
-- **Webhook delivery** posts the export payload and file to the configured endpoint.
-- **Remote storage** uploads a copy to a selected Craft asset volume. *Keep local downloadable copy* retains the local run file after upload.
-- Failed runs stay in run history and can be retried from the Control Panel.
-
-## Permissions
-
-- `manageDataExports`
-- `runDataExports`
-- `downloadDataExports`
-
-## Data Handling & Retention
-
-Exports can contain personal data (user records, Commerce order and customer details). Handle the output accordingly:
-
-- Completed export files are written to Craft's storage. Per-template retention can auto-delete local files after 7, 30, or 90 days, or keep them forever.
-- Expired local export files are cleaned by `php craft data-export-builder/scheduler/run`.
-- Download access is gated by the `downloadDataExports` permission.
-- Pro webhook delivery posts the export payload and file to a configured public HTTPS endpoint; redirects and private-network destinations are blocked. When a secret is configured, the signature covers a timestamp, the JSON payload, and the SHA-256 digest of the file. The request also includes a run-scoped idempotency key.
-- Pro email delivery sends the exported file as an attachment to the addresses you configure.
-- Remote copies are not deleted by local retention cleanup; prune those where they are stored.
+<p align="center"><img src="docs/plugin-store/screenshots/2-preview.png" alt="Choosing columns, with a preview of the file" width="800"></p>
 
 ## Editions
 
-Export Builder declares native Craft plugin editions:
+| | Lite | Pro |
+| --- | :---: | :---: |
+| Price, with a year of updates | $19.99 | $49.99 |
+| Updates after the first year, per year | $9.99 | $19.99 |
+| Entries, users, categories, tags and assets | ✓ | ✓ |
+| CSV and JSON | ✓ | ✓ |
+| Filters, preview, history and automatic cleanup | ✓ | ✓ |
+| Copy an export to another site | ✓ | ✓ |
+| [Craft Commerce](https://plugins.craftcms.com/commerce) orders, products and variants | | ✓ |
+| [Formie](https://plugins.craftcms.com/formie) and [Wheel Form](https://plugins.craftcms.com/wheelform) submissions | | ✓ |
+| XLSX and XML | | ✓ |
+| Schedules | | ✓ |
+| Delivery by email, webhook or volume | | ✓ |
+| Choose when an export goes to the queue | | ✓ |
 
-- **Standard** — general content exports (CSV, JSON).
-- **Pro** — Commerce-focused workflows, XLSX, XML, scheduling, and delivery.
+You can try every Pro feature for free on a development domain. In project config, the handles of the editions are `standard` (Lite) and `pro`.
 
-| Edition  | Price |
-| -------- | ----- |
-| Standard | $29   |
-| Pro      | $69   |
+## Columns
 
-Set the edition through Craft plugin editions, not environment variables. Craft stores the active edition in project config; change it via `plugins.data-export-builder.edition` when testing edition-gated behavior locally. See [docs/pricing-edition-notes.md](docs/pricing-edition-notes.md) for edition rationale and pricing direction after launch validation.
+The list of fields holds Craft's own attributes, your custom fields, fields of related elements and fields inside Matrix. Use the gear next to a column for its settings: the date format, the number of decimals, the separator between several values, and a warning when a value is empty.
+
+How values look in the file:
+
+| Value | CSV and XML | JSON | XLSX |
+| --- | --- | --- | --- |
+| Dates | `2026-12-28 09:30:00`, or the format you choose | the same | a real date, shown in the format you choose |
+| Numbers | as text | a number | a number |
+| Related elements | their titles, separated by a comma | a list | their titles, separated by a comma |
+
+Each entry is one row for each site. Text in a CSV file that a spreadsheet could read as a formula gets a `'` in front of it. XLSX files hold it as plain text.
+
+When the field of a column was renamed or deleted, the column stays empty and the run says so.
+
+## Schedules (Pro)
+
+Turn on **Run on a schedule** on the **Schedule** tab, and choose how often. Then add one cron job to your server. It takes care of every export:
+
+```cron
+*/5 * * * * php /path/to/craft data-export-builder/scheduler/run
+```
+
+The command puts the exports that are due in Craft's queue, and deletes files that are past their date. Times are in the time zone of your site. Fill in **Email when a scheduled run fails** to hear about problems.
+
+A new schedule starts at its next moment, not right away. If the cron job was off for a while, an export that was missed runs once.
+
+## Delivery (Pro)
+
+You can choose more than one way. When one fails, the others still happen, the run is marked as failed, and the file stays available. **Try again** repeats the export for the same period.
+
+- **Email** sends the file as an attachment, up to 15 MB.
+- **Volume** copies the file to one of your asset volumes.
+- **Webhook** sends a `POST` request to a public HTTPS address.
+
+Addresses, the webhook URL and the webhook secret can be environment variables.
+
+### Webhook
+
+The request is `multipart/form-data` with two parts: `payload` (JSON with `templateId`, `templateName`, `templateHandle`, `runId`, `format`, `rowCount` and `fileName`) and `file`.
+
+| Header | Value |
+| --- | --- |
+| `X-Data-Export-Builder-Timestamp` | Unix time of the request |
+| `X-Data-Export-Builder-Idempotency-Key` | The same for every attempt of one run, so that you can skip a file you already have |
+| `X-Data-Export-Builder-Signature` | Only with a secret, see below |
+
+Check the signature like this:
+
+```php
+$expected = 'v1=' . hash_hmac('sha256', $timestamp . '.' . $payload . '.' . hash_file('sha256', $file), $secret);
+$valid = hash_equals($expected, $signature);
+```
+
+Redirects and addresses in a private network are refused.
+
+## Large exports
+
+An export of up to 1,000 rows is made right away. A larger one goes to Craft's queue, and shows its progress in the list. In Pro you can change that number for each export, under **File and delivery → Advanced**.
+
+## Export from an element list
+
+Saved exports also appear in the **Export** menu of Craft's own element lists. That way you export exactly the elements you filtered or selected there, with the columns of the saved export.
+
+## Move an export to another site
+
+Choose **Export settings** in the menu of an export, and **Import settings** in the other site. The schedule arrives switched off, and delivery addresses and secrets are left out.
+
+## Permissions
+
+| Permission | What it allows |
+| --- | --- |
+| Manage export templates | Create, change, copy and delete exports |
+| Run exports | Run exports and try them again |
+| Download export files | Download files, and see rows in the preview |
+
+Someone with only the download permission sees the files of their own runs and of exports they made.
+
+Exports can hold personal data. Give **Download export files** only to people who may see that data, and use **Delete files after (days)** under **File and delivery → Advanced** to clean up. Craft's garbage collection and the cron job above delete the files. Copies in a volume are not deleted for you.
 
 ## Support
 
-- **Bug reports:** [GitHub Issues](https://github.com/LuremoDigital/Export-builder/issues) (please include reproduction steps).
-- **Commercial support:** contact Luremo through the [Craft Plugin Store listing](https://plugins.craftcms.com/data-export-builder).
-- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- Bugs: [GitHub Issues](https://github.com/LuremoDigital/Export-builder/issues)
+- Changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
-Commercial. See [LICENSE.md](LICENSE.md). Licenses are sold through the [Craft Plugin Store](https://plugins.craftcms.com/data-export-builder).
-
----
-
-
-## Screenshots
-
-<p align="center"><img src="docs/img/templates-index.png" alt="Templates index" width="800"></p>
-<p align="center"><em>The Exports index — every saved template, ready to run.</em></p>
-
-<p align="center"><img src="docs/img/template-builder.png" alt="Template builder with field picker" width="800"></p>
-<p align="center"><em>Build a template: choose an element type, pick fields, rename and reorder columns.</em></p>
-
-<p align="center"><img src="docs/img/run-history.png" alt="Run history" width="800"></p>
-<p align="center"><em>Run history with queued, completed, and failed runs.</em></p>
-
-<p align="center"><img src="docs/img/commerce-export.png" alt="Commerce order export" width="800"></p>
-<p align="center"><em>A Commerce order export template (Pro).</em></p>
-
-<p align="center">Built by <a href="https://github.com/LuremoDigital">Luremo</a> for the Craft CMS community.</p>
+Commercial, see [LICENSE.md](LICENSE.md). Licenses are sold in the [Craft Plugin Store](https://plugins.craftcms.com/data-export-builder).

@@ -1,0 +1,37 @@
+{% extends "_layouts/cp" %}
+
+{% set title = "New export"|t('data-export-builder') %}
+{% set crumbs = [{label: 'Exports'|t('data-export-builder'), url: cpUrl('data-export-builder/exports')}] %}
+
+{% block content %}
+    <h2>{{ 'What do you want to export?'|t('data-export-builder') }}</h2>
+    <p class="light">{{ 'Start with a set of columns that is ready to run, or choose every column yourself. You can change everything later.'|t('data-export-builder') }}</p>
+
+    <div class="deb-start">
+        {% for type in elementTypes %}
+            {% set url = 'data-export-builder/exports/new/' ~ type.handle %}
+            <section class="deb-start__type{{ type.available ? '' : ' deb-start__type--locked' }}" aria-labelledby="type-{{ type.handle }}">
+                <h3 id="type-{{ type.handle }}">{{ type.label }}</h3>
+                {% if type.available %}
+                    <ul>
+                        {% for preset in type.presets %}
+                            <li>
+                                <a href="{{ cpUrl(url, {preset: preset.handle}) }}">
+                                    <strong>{{ preset.label|t('data-export-builder') }}</strong>
+                                    <span class="light">{{ preset.description|t('data-export-builder') }}</span>
+                                </a>
+                            </li>
+                        {% endfor %}
+                        <li>
+                            <a href="{{ cpUrl(url) }}">
+                                {{ 'Choose columns yourself'|t('data-export-builder') }}
+                            </a>
+                        </li>
+                    </ul>
+                {% else %}
+                    <p class="light">{{ 'Included in the Pro edition.'|t('data-export-builder') }}</p>
+                {% endif %}
+            </section>
+        {% endfor %}
+    </div>
+{% endblock %}

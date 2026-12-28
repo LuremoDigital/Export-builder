@@ -23,6 +23,10 @@ final class Install extends Migration
         $hardenRuns->db = $this->db;
         $hardenRuns->safeUp();
 
+        $version2 = new m261228_120000_version_2();
+        $version2->db = $this->db;
+        $version2->safeUp();
+
         return true;
     }
 

@@ -1,0 +1,39 @@
+{% if runs is empty %}
+    <div class="zilch small" data-deb-empty-history>
+        <p>{{ 'This export has not run yet. Every run and its file will be listed here.'|t('data-export-builder') }}</p>
+    </div>
+{% else %}
+    <div class="tableview tablepane deb-table deb-history">
+        <table class="data fullwidth">
+            <caption class="visually-hidden">{{ 'Earlier runs'|t('data-export-builder') }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">{{ 'Started'|t('data-export-builder') }}</th>
+                    <th scope="col">{{ 'By'|t('data-export-builder') }}</th>
+                    <th scope="col">{{ 'Format'|t('data-export-builder') }}</th>
+                    <th scope="col">{{ 'Result'|t('data-export-builder') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for run in runs %}
+                    <tr>
+                        <td class="nowrap">{{ (run.startedAt ?? run.dateCreated)|datetime('short') }}</td>
+                        <td>
+                            {%- if run.triggeredByUserId -%}
+                                {{ users[run.triggeredByUserId].uiLabel ?? 'Deleted user'|t('data-export-builder') }}
+                            {%- else -%}
+                                {{ 'Schedule'|t('data-export-builder') }}
+                            {%- endif -%}
+                        </td>
+                        <td>{{ run.format|upper }}</td>
+                        <td>{% include 'data-export-builder/_cp/exports/_includes/run-status' %}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% set days = template.settings.retentionDays ?? null %}
+    {% if days %}
+        <p class="light deb-after-table">{{ 'Files are deleted after {days, plural, =1{1 day} other{# days}}. The list keeps the result.'|t('data-export-builder', {days: days}) }}</p>
+    {% endif %}
+{% endif %}

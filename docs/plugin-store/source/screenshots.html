@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- Source of ../screenshots/*.png. Needs the font Space Grotesk.
+     Render each section at 2200×1552. The images in img/ are real control panel screens with demo content. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Export Builder: Plugin Store images</title>
+<style>
+  :root { --ink:#131311; --lime:#c6f24e; --bone:#f2f1ec; --muted:#b8b7af; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:#000; }
+  section { position:relative; width:2200px; height:1552px; overflow:hidden; padding:120px 120px 0; color:var(--bone);
+    background:radial-gradient(circle at 1.5px 1.5px, rgb(242 241 236 / 9%) 1.5px, transparent 2px) 0 0 / 44px 44px, var(--ink);
+    font-family:"Space Grotesk",sans-serif; }
+  h2 { font-size:178px; line-height:.96; letter-spacing:-.035em; font-weight:700; text-transform:uppercase; }
+  h2 em { font-style:normal; color:var(--lime); }
+  p.sub { margin-top:40px; font-size:56px; line-height:1.35; color:var(--muted); letter-spacing:-.01em; }
+  .mark { position:absolute; right:120px; top:120px; width:190px; }
+  .side h2 { width:830px; font-size:150px; }
+  .side .sub { width:760px; }
+  .card { position:absolute; background:#fff; border-radius:40px; overflow:hidden; }
+  .card img { display:block; width:100%; }
+  .formats { position:absolute; left:120px; bottom:120px; font-size:56px; font-weight:700; letter-spacing:.01em; color:var(--lime); }
+</style>
+
+<section id="1-exports">
+  <img class="mark" src="../../../src/icon.svg" alt="">
+  <h2>Set it up once.<br><em>Export it again.</em></h2>
+  <p class="sub">Orders, entries, users and forms, on a schedule or with one click.</p>
+  <div class="card" style="left:120px;top:704px;width:2310px;padding:22px 0 0 22px;border-radius:40px 0 0 0"><img src="img/index.png" alt=""></div>
+</section>
+
+<section id="2-preview" class="side">
+  <h2>See the file <em>before you run it</em></h2>
+  <p class="sub">Tick fields, rename and reorder columns. The preview follows.</p>
+  <div class="card" style="left:1010px;top:120px;width:1070px;height:740px"><img src="img/content.png" alt="" style="width:1880px;margin:-620px 0 0 -755px"></div>
+  <div class="card" style="left:120px;top:900px;width:1960px;height:700px;border-radius:40px 40px 0 0"><img src="img/content.png" alt="" style="width:2000px;margin:-2535px 0 0 -20px"></div>
+</section>
+
+<section id="3-accounting">
+  <h2>Orders, ready for<br>your <em>bookkeeper</em></h2>
+  <p class="sub">Totals, tax, discounts, line items and refunds. One row per order.</p>
+  <div class="card" style="left:120px;top:740px;width:2560px;padding:40px 0 48px 24px;border-radius:40px 0 0 40px"><img src="img/acc.png" alt=""></div>
+  <p class="formats">Craft Commerce · 23 columns · CSV, XLSX, JSON or XML</p>
+</section>
+
+<section id="4-schedule" class="side">
+  <h2>It arrives <em>by itself</em></h2>
+  <p class="sub">Every hour, day, week or month. By email, to a webhook or into a volume.</p>
+  <div class="card" style="left:960px;top:120px;width:1360px;height:716px;border-radius:40px 0 0 40px"><img src="img/schedule.png" alt=""></div>
+  <div class="card" style="left:960px;top:876px;width:1360px;height:800px;border-radius:40px 0 0 0"><img src="img/file.png" alt="" style="margin-top:-340px"></div>
+</section>
+
+<section id="5-history">
+  <h2>Know what ran,<br>and <em>what did not</em></h2>
+  <p class="sub">A failed run tells you why. Try it again with one click.</p>
+  <div class="card" style="left:120px;top:704px;width:1960px;border-radius:40px 40px 0 0"><img src="img/history.png" alt="" style="margin-top:-142px"></div>
+</section>
+</html>

@@ -11,6 +11,7 @@ use craft\events\RegisterElementExportersEvent;
 use craft\events\RegisterTemplateRootsEvent;
 use craft\events\RegisterUserPermissionsEvent;
 use craft\events\RegisterUrlRulesEvent;
+use craft\services\Gc;
 use craft\services\UserPermissions;
 use Luremo\DataExportBuilder\elements\exporters\SavedTemplateExporter;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
@@ -19,6 +20,7 @@ use Luremo\DataExportBuilder\services\DeliveryService;
 use Luremo\DataExportBuilder\services\ExportService;
 use Luremo\DataExportBuilder\services\FieldDiscoveryService;
 use Luremo\DataExportBuilder\services\PresetService;
+use Luremo\DataExportBuilder\services\QueryService;
 use Luremo\DataExportBuilder\services\ScheduleService;
 use Luremo\DataExportBuilder\services\TemplateService;
 use yii\base\Event;
@@ -32,7 +34,7 @@ final class Plugin extends BasePlugin
     public static Plugin $plugin;
 
     public bool $hasCpSection = true;
-    public string $schemaVersion = '1.0.1';
+    public string $schemaVersion = '2.0.0';
 
     public function init(): void
     {
@@ -45,6 +47,7 @@ final class Plugin extends BasePlugin
         $this->setComponents([
             'templates' => TemplateService::class,
             'exports' => ExportService::class,
+            'queries' => QueryService::class,
             'fieldDiscovery' => FieldDiscoveryService::class,
             'downloads' => DownloadService::class,
             'deliveries' => DeliveryService::class,
@@ -56,6 +59,15 @@ final class Plugin extends BasePlugin
         $this->registerCpRoutes();
         $this->registerPermissions();
         $this->registerElementExporters();
+        $this->registerCleanup();
+    }
+
+    /**
+     * Translates a message of this plugin.
+     */
+    public static function t(string $message, array $params = []): string
+    {
+        return Craft::t(self::TRANSLATION_CATEGORY, $message, $params);
     }
 
     public static function editions(): array
@@ -66,16 +78,17 @@ final class Plugin extends BasePlugin
         ];
     }
 
-    public function getCpNavItem(): array
+    public function getCpNavItem(): ?array
     {
-        $item = parent::getCpNavItem();
-        $item['label'] = Craft::t(self::TRANSLATION_CATEGORY, 'Exports');
-        $item['url'] = 'data-export-builder/exports';
-        $item['icon'] = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'icon-mask.svg';
-
-        if ($this->isInstalled) {
-            $item['badgeCount'] = $this->get('templates')->getFailedRunCount();
+        $user = Craft::$app->getUser();
+        if (!$user->checkPermission('manageDataExports') && !$user->checkPermission('runDataExports') && !$user->checkPermission('downloadDataExports')) {
+            return null;
         }
+
+        $item = parent::getCpNavItem();
+        $item['label'] = self::t('Exports');
+        $item['url'] = 'data-export-builder/exports';
+        $item['badgeCount'] = $this->get('templates')->getFailedTemplateCount();
 
         return $item;
     }
@@ -97,16 +110,15 @@ final class Plugin extends BasePlugin
             \craft\web\UrlManager::class,
             \craft\web\UrlManager::EVENT_REGISTER_CP_URL_RULES,
             static function (RegisterUrlRulesEvent $event): void {
-                $event->rules['data-export-builder/exports'] = 'data-export-builder/templates/index';
-                $event->rules['data-export-builder/exports/new'] = 'data-export-builder/templates/edit';
-                $event->rules['data-export-builder/exports/<templateId:\d+>'] = 'data-export-builder/templates/edit';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/download/<runId:\d+>'] = 'data-export-builder/export/download';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/run'] = 'data-export-builder/export/run';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/retry/<runId:\d+>'] = 'data-export-builder/export/retry';
-                $event->rules['data-export-builder/exports/fields'] = 'data-export-builder/export/fields';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/duplicate'] = 'data-export-builder/templates/duplicate';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/export-config'] = 'data-export-builder/templates/export-config';
-                $event->rules['data-export-builder/exports/<templateId:\d+>/delete'] = 'data-export-builder/templates/delete';
+                $event->rules += [
+                    'data-export-builder' => 'data-export-builder/templates/index',
+                    'data-export-builder/exports' => 'data-export-builder/templates/index',
+                    'data-export-builder/exports/new' => 'data-export-builder/templates/new',
+                    'data-export-builder/exports/new/<elementType:[a-z\-]+>' => 'data-export-builder/templates/edit',
+                    'data-export-builder/exports/<templateId:\d+>' => 'data-export-builder/templates/edit',
+                    'data-export-builder/exports/<templateId:\d+>/export-config' => 'data-export-builder/templates/export-config',
+                    'data-export-builder/exports/<templateId:\d+>/download/<runId:\d+>' => 'data-export-builder/export/download',
+                ];
             }
         );
     }
@@ -118,16 +130,16 @@ final class Plugin extends BasePlugin
             UserPermissions::EVENT_REGISTER_PERMISSIONS,
             static function (RegisterUserPermissionsEvent $event): void {
                 $event->permissions[] = [
-                    'heading' => Craft::t(self::TRANSLATION_CATEGORY, 'Export Builder'),
+                    'heading' => self::t('Export Builder'),
                     'permissions' => [
                         'manageDataExports' => [
-                            'label' => Craft::t(self::TRANSLATION_CATEGORY, 'Manage export templates'),
+                            'label' => self::t('Manage export templates'),
                         ],
                         'runDataExports' => [
-                            'label' => Craft::t(self::TRANSLATION_CATEGORY, 'Run exports'),
+                            'label' => self::t('Run exports'),
                         ],
                         'downloadDataExports' => [
-                            'label' => Craft::t(self::TRANSLATION_CATEGORY, 'Download export files'),
+                            'label' => self::t('Download export files'),
                         ],
                     ],
                 ];
@@ -147,7 +159,7 @@ final class Plugin extends BasePlugin
                 $elementClass,
                 Element::EVENT_REGISTER_EXPORTERS,
                 function (RegisterElementExportersEvent $event) use ($handle): void {
-                    if (!$this->isInstalled || !Craft::$app->getUser()->checkPermission('runDataExports')) {
+                    if (!Craft::$app->getUser()->checkPermission('runDataExports') || !Craft::$app->getUser()->checkPermission('downloadDataExports')) {
                         return;
                     }
 
@@ -157,5 +169,14 @@ final class Plugin extends BasePlugin
                 }
             );
         }
+    }
+
+    /** Files also expire on sites that have no schedule, and so no cron job for it. */
+    private function registerCleanup(): void
+    {
+        Event::on(Gc::class, Gc::EVENT_RUN, function (): void {
+            $this->get('exports')->failStaleRuns();
+            $this->get('exports')->cleanupExpiredFiles();
+        });
     }
 }

@@ -1,6 +1,65 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 - 2026-12-28
+
+A new version of the whole plugin: a new editor, a new export engine, and many fixes. Your exports, schedules and run history are kept.
+
+### Check before you update
+
+- Scheduled exports now start at their next moment after the update, not right away.
+- An export stops with a message when a filter cannot work anymore, for example because its section was deleted. It used to ignore the filter and export everything.
+- A condition with “is” now looks for exactly the text you typed. Before, `sales, support` meant “sales or support”, and `*` and `>` had a special meaning. Check conditions that use these.
+- Entries inside a Matrix field are no longer exported as rows of their own. Their fields are still available as columns.
+- A weekly schedule without a day used to run every day. It now runs on Monday.
+- XLSX files hold real numbers and dates, where they used to hold text.
+- The time in file names is in the time zone of your site. It used to be UTC.
+- When delivery fails, the file is kept. The run is still marked as failed.
+- Someone who may run or manage exports *and* download files can now download the files of every run. Before, that was limited to their own runs and exports. Someone with only the download permission still sees only their own.
+- The accounting preset has four more columns, for refunds. Exports you already made do not change.
+
+### Added
+
+- A preview of the first rows, and the number of rows, while you set up an export.
+- A start page with ready-made sets of columns.
+- Periods that move along, such as “last month” and “this week”.
+- Settings for each column: a date format, the number of decimals, a separator and a warning for empty values.
+- More comparisons for conditions: “is not”, “is empty”, “is greater than”, “is less than”, and the same for dates.
+- For CSV files: a choice of separator, and an option for opening them in Excel.
+- Monthly schedules.
+- An email when a scheduled export fails, and a notice when schedules do not run.
+- A warning when the field behind a column no longer exists.
+- Progress of a running export, in the list and in the editor.
+- Environment variables for email addresses and webhook settings.
+- Files can be deleted after any number of days.
+- Tests against a real Craft installation.
+
+### Changed
+
+- The control panel screens are new. Drag columns, or move them with the keyboard. They also work on a phone.
+- Large exports read rows in small groups and write them directly to the file, so they need little memory.
+- Someone who may only run or download exports now sees the list and their files, without the settings.
+- An imported export has its schedule off, and no delivery settings.
+- “Try again” uses the period of the first run, and the delivery settings of today.
+- A failed run says what went wrong when you can do something about it. Other details are in Craft's log.
+- The smaller edition is called Lite everywhere. Its handle is still `standard`.
+
+### Fixed
+
+- Two conditions on the same field now both count. Before, only the last one did.
+- Conditions on an order number work with every comparison.
+- An export that is deleted while it runs no longer leaves a file on the server.
+- Large files have more time to reach a webhook.
+- Saved exports in the Export menu of Craft's own element lists work again. They stopped with an error.
+- A run that stopped halfway, for example because the server restarted, no longer stays on “Running” forever.
+- Columns with the same name no longer overwrite each other in JSON and XML.
+- Phone numbers that start with + stay usable in spreadsheets.
+- An export without matching rows now gives a file with only the column names on a site without sections.
+- The plugin icon shows in the control panel.
+
+### Security
+
+- Webhooks no longer reach shared private address ranges (100.64.0.0/10).
+- The run history no longer keeps webhook secrets. The update removes the ones that were there.
 
 ## 1.4.4 — 2026-12-27
 
@@ -31,8 +90,6 @@
 
 - Spreadsheet exports now neutralize formula-like cell values
 - Webhook redirects and other non-success responses now fail delivery explicitly
-
-## Unreleased
 
 ## 1.4.2 — 2026-07-07
 
