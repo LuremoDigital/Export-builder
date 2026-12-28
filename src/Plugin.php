@@ -28,7 +28,8 @@ use yii\base\Event;
 final class Plugin extends BasePlugin
 {
     public const TRANSLATION_CATEGORY = 'data-export-builder';
-    public const EDITION_STANDARD = 'standard';
+    // The handles have to be the ones in the Plugin Store, or Craft cannot match them with a license.
+    public const EDITION_LITE = 'lite';
     public const EDITION_PRO = 'pro';
 
     public static Plugin $plugin;
@@ -73,7 +74,7 @@ final class Plugin extends BasePlugin
     public static function editions(): array
     {
         return [
-            self::EDITION_STANDARD,
+            self::EDITION_LITE,
             self::EDITION_PRO,
         ];
     }
