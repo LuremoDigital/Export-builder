@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\models;
 
 use craft\base\Model;
+use DateTimeInterface;
 use Luremo\DataExportBuilder\helpers\ExportFormatHelper;
 
 final class ExportTemplate extends Model
@@ -18,7 +19,9 @@ final class ExportTemplate extends Model
     public array $filters = [];
     public array $settings = [];
     public ?int $creatorId = null;
-    public ?string $lastRunAt = null;
+    public ?DateTimeInterface $lastRunAt = null;
+    /** The last moment that the schedule started this export. */
+    public ?DateTimeInterface $lastScheduledSlot = null;
 
     /** @var ExportField[] */
     public array $fields = [];
@@ -36,6 +39,18 @@ final class ExportTemplate extends Model
         ];
     }
 
+    /**
+     * The uid of the section, group, volume or product type to export, or '' for all of them.
+     */
+    public function getSourceUid(): string
+    {
+        // Templates saved before 2.0 only know sections.
+        return (string)($this->filters['sourceUid'] ?? $this->filters['sectionUid'] ?? '');
+    }
+
+    /**
+     * @return ExportField[]
+     */
     public function getFieldsSorted(): array
     {
         $fields = $this->fields;

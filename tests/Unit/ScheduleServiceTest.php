@@ -5,90 +5,64 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\Tests\Unit;
 
 use DateTimeImmutable;
-use Luremo\DataExportBuilder\helpers\CapabilityHelper;
-use Luremo\DataExportBuilder\models\ExportTemplate;
+use DateTimeZone;
 use Luremo\DataExportBuilder\services\ScheduleService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ScheduleServiceTest extends TestCase
 {
     public function testNormalizeSettingsDefaultsMissingScheduleKeys(): void
     {
-        $settings = (new ScheduleService())->normalizeSettings(['schedule' => ['enabled' => true]]);
-
         self::assertSame([
             'enabled' => true,
             'frequency' => 'daily',
             'hour' => 2,
             'minute' => 0,
-            'weekdays' => [],
-            'lastScheduledAt' => null,
-        ], $settings);
+            'weekdays' => ['mon'],
+            'monthDay' => 1,
+            'notifyEmails' => [],
+        ], (new ScheduleService())->normalizeSettings(['schedule' => ['enabled' => true, 'frequency' => 'yearly', 'weekdays' => ['xyz']]]));
     }
 
     /**
-     * Scheduling is a Pro-gated feature. getNextRunDate()/isDue() short-circuit
-     * to null/false unless a Pro Plugin instance is registered, which requires a
-     * bootstrapped Craft application. In a plain unit context that's unavailable,
-     * so we skip here. NOTE: the scheduling date math currently has no executed
-     * coverage — a Craft-backed integration suite is PLANNED (agents.md T2) to
-     * exercise it end-to-end; it does not exist yet.
+     * @return iterable<string, array{array<string, mixed>, string, string, string}>
      */
-    private function skipUnlessSchedulingAvailable(): void
+    public static function slots(): iterable
     {
-        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
-            self::markTestSkipped('Scheduling is Pro-gated; requires a bootstrapped Craft Pro edition. No unit-level coverage; integration coverage is planned (agents.md T2), not yet implemented.');
-        }
+        // 2026-03-24 is a Tuesday.
+        $daily = ['frequency' => 'daily', 'hour' => 9, 'minute' => 30];
+        yield 'daily, before the time' => [$daily, '2026-03-24 08:00', '2026-03-23 09:30', '2026-03-24 09:30'];
+        yield 'daily, at the time' => [$daily, '2026-03-24 09:30', '2026-03-24 09:30', '2026-03-25 09:30'];
+        yield 'hourly' => [['frequency' => 'hourly', 'minute' => 15], '2026-03-24 00:05', '2026-03-23 23:15', '2026-03-24 00:15'];
+
+        $hourly = ['frequency' => 'hourly', 'minute' => 15];
+        yield 'hourly, after the hour that does not exist' => [$hourly, '2026-03-29 03:05', '2026-03-29 01:15', '2026-03-29 03:15'];
+        yield 'hourly, at the first moment after it' => [$hourly, '2026-03-29 03:15', '2026-03-29 03:15', '2026-03-29 04:15'];
+
+        $weekly = ['frequency' => 'weekly', 'hour' => 10, 'weekdays' => ['wed', 'fri']];
+        yield 'weekly' => [$weekly, '2026-03-24 12:00', '2026-03-20 10:00', '2026-03-25 10:00'];
+        yield 'weekly, a week apart' => [['weekdays' => ['tue']] + $weekly, '2026-03-24 09:00', '2026-03-17 10:00', '2026-03-24 10:00'];
+
+        $monthly = ['frequency' => 'monthly', 'hour' => 6, 'monthDay' => 31];
+        yield 'monthly on the 31st, in February' => [$monthly, '2026-02-10 12:00', '2026-01-31 06:00', '2026-02-28 06:00'];
+        yield 'monthly on the 31st, in a leap year' => [$monthly, '2028-02-29 06:00', '2028-02-29 06:00', '2028-03-31 06:00'];
+
+        // 02:30 does not exist on 2026-03-29 in Amsterdam, and exists twice on 2026-10-25.
+        $night = ['frequency' => 'daily', 'hour' => 2, 'minute' => 30];
+        yield 'the clock goes forward' => [$night, '2026-03-28 12:00', '2026-03-28 02:30', '2026-03-29 03:30'];
+        yield 'the clock goes back' => [$night, '2026-10-25 12:00', '2026-10-25 02:30', '2026-10-26 02:30'];
     }
 
-    public function testDailyScheduleProducesNextRun(): void
+    #[DataProvider('slots')]
+    public function testSlotsBeforeAndAfterAMoment(array $schedule, string $now, string $previous, string $next): void
     {
-        $this->skipUnlessSchedulingAvailable();
-
         $service = new ScheduleService();
-        $template = new ExportTemplate([
-            'name' => 'Daily',
-            'handle' => 'daily',
-            'elementType' => 'entries',
-            'format' => 'csv',
-            'settings' => [
-                'schedule' => [
-                    'enabled' => true,
-                    'frequency' => 'daily',
-                    'hour' => 9,
-                    'minute' => 30,
-                ],
-            ],
-        ]);
+        $method = new \ReflectionMethod($service, 'findSlot');
+        $settings = $service->normalizeSettings(['schedule' => $schedule]);
+        $from = new DateTimeImmutable($now, new DateTimeZone('Europe/Amsterdam'));
 
-        $next = $service->getNextRunDate($template, new DateTimeImmutable('2026-03-24 08:00:00'));
-
-        self::assertSame('2026-03-24 09:30', $next?->format('Y-m-d H:i'));
-    }
-
-    public function testWeeklyScheduleUsesSelectedWeekdays(): void
-    {
-        $this->skipUnlessSchedulingAvailable();
-
-        $service = new ScheduleService();
-        $template = new ExportTemplate([
-            'name' => 'Weekly',
-            'handle' => 'weekly',
-            'elementType' => 'entries',
-            'format' => 'csv',
-            'settings' => [
-                'schedule' => [
-                    'enabled' => true,
-                    'frequency' => 'weekly',
-                    'hour' => 10,
-                    'minute' => 0,
-                    'weekdays' => ['wed'],
-                ],
-            ],
-        ]);
-
-        $next = $service->getNextRunDate($template, new DateTimeImmutable('2026-03-24 12:00:00'));
-
-        self::assertSame('2026-03-25 10:00', $next?->format('Y-m-d H:i'));
+        self::assertSame($previous, $method->invoke($service, $settings, $from, false)->format('Y-m-d H:i'));
+        self::assertSame($next, $method->invoke($service, $settings, $from, true)->format('Y-m-d H:i'));
     }
 }

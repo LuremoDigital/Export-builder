@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Luremo\DataExportBuilder\helpers;
 
+use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\elements\db\ElementQueryInterface;
 use DateTimeInterface;
+use Luremo\DataExportBuilder\models\ExportField;
 use Stringable;
 use Traversable;
 use verbb\formie\base\FieldValueInterface as FormieFieldValueInterface;
@@ -18,6 +20,19 @@ use yii\base\BaseObject;
 final class FieldValueHelper
 {
     public const DATE_FORMAT = 'Y-m-d H:i:s';
+    public const DEFAULT_SEPARATOR = ', ';
+
+    /** Selectable date formats => their Excel counterpart. */
+    public const DATE_FORMATS = [
+        self::DATE_FORMAT => 'yyyy-mm-dd hh:mm:ss',
+        'Y-m-d' => 'yyyy-mm-dd',
+        'd-m-Y' => 'dd-mm-yyyy',
+        'd/m/Y' => 'dd/mm/yyyy',
+        'm/d/Y' => 'mm/dd/yyyy',
+        'd.m.Y' => 'dd.mm.yyyy',
+        'd-m-Y H:i' => 'dd-mm-yyyy hh:mm',
+        'c' => 'yyyy-mm-dd hh:mm:ss',
+    ];
 
     /**
      * Named flat-text normalization mode used by XML: scalars stay scalar,
@@ -38,11 +53,12 @@ final class FieldValueHelper
         string $fieldPath,
         string $format = 'csv',
         string $arraySeparator = ', ',
-        ?int $decimalPlaces = null
+        ?int $decimalPlaces = null,
+        string $dateFormat = self::DATE_FORMAT
     ): mixed
     {
         if ($context instanceof FormieSubmission && self::formieSubmissionHasFieldPath($context, $fieldPath)) {
-            return self::normalizeResolvedValue($context->getFieldValue($fieldPath), $format, $arraySeparator, $decimalPlaces);
+            return self::normalizeResolvedValue($context->getFieldValue($fieldPath), $format, $arraySeparator, $decimalPlaces, $dateFormat);
         }
 
         $segments = array_values(array_filter(explode('.', $fieldPath), static fn(string $segment): bool => $segment !== ''));
@@ -52,24 +68,55 @@ final class FieldValueHelper
             $value = self::drillInto($value, $segment);
         }
 
-        return self::normalizeResolvedValue($value, $format, $arraySeparator, $decimalPlaces);
+        return self::normalizeResolvedValue($value, $format, $arraySeparator, $decimalPlaces, $dateFormat);
+    }
+
+    /**
+     * Finds the columns whose field was renamed or deleted. They would be empty without a reason.
+     *
+     * @param ExportField[] $fields
+     * @return string[] column labels
+     */
+    public static function missingColumns(mixed $element, array $fields): array
+    {
+        if (!$element instanceof Element) {
+            return [];
+        }
+
+        $missing = array_filter($fields, static function(ExportField $field) use ($element): bool {
+            $name = explode('.', $field->fieldPath)[0];
+
+            return !$element->canGetProperty($name) && !$element->hasMethod($name);
+        });
+
+        return array_values(array_map(static fn(ExportField $field): string => $field->columnLabel, $missing));
     }
 
     public static function normalizeResolvedValue(
         mixed $value,
         string $format = 'csv',
         string $arraySeparator = ', ',
-        ?int $decimalPlaces = null
+        ?int $decimalPlaces = null,
+        string $dateFormat = self::DATE_FORMAT
     ): mixed
     {
-        $structuredValues = $format === 'json' || $format === self::MODE_XLSX;
+        // Excel gets real numbers, dates and booleans. Lists become text, like in CSV.
+        if ($format === self::MODE_XLSX) {
+            if (is_int($value) || is_float($value) || is_bool($value) || $value instanceof DateTimeInterface) {
+                return $value;
+            }
+
+            $format = 'csv';
+        }
+
+        $structuredValues = $format === 'json';
 
         if ($value instanceof ElementQueryInterface) {
             $value = $value->all();
         }
 
         if ($value instanceof DateTimeInterface) {
-            return $value->format(self::DATE_FORMAT);
+            return $value->format($dateFormat);
         }
 
         if (is_bool($value)) {
@@ -90,7 +137,7 @@ final class FieldValueHelper
 
         if (is_array($value)) {
             $normalized = array_values(array_map(
-                static fn(mixed $item): mixed => self::normalizeResolvedValue($item, $format, $arraySeparator, $decimalPlaces),
+                static fn(mixed $item): mixed => self::normalizeResolvedValue($item, $format, $arraySeparator, $decimalPlaces, $dateFormat),
                 $value
             ));
 
@@ -104,7 +151,14 @@ final class FieldValueHelper
                 }
 
                 return (string)$item;
-            }, array_filter($normalized, static fn(mixed $item): bool => $item !== null && $item !== ''));
+            }, $normalized);
+
+            $filled = array_filter($flattened, static fn(string $item): bool => $item !== '');
+            // With its own separator, a list lines up with its neighbours: the second SKU
+            // belongs to the second quantity, so a blank keeps its place.
+            if ($filled === [] || $arraySeparator === self::DEFAULT_SEPARATOR) {
+                $flattened = $filled;
+            }
 
             return implode($arraySeparator, $flattened);
         }

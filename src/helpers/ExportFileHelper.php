@@ -28,7 +28,7 @@ final class ExportFileHelper
 
     public static function buildFileName(ExportTemplate $template, ExportRun $run): string
     {
-        $timestamp = gmdate('Ymd-His');
+        $timestamp = date('Ymd-His');
         $base = self::sanitizeFileName($template->handle ?: $template->name);
 
         return sprintf('%s-%s-%d.%s', $base, $timestamp, $run->id ?? 0, ExportFormatHelper::extension($template->format));
@@ -52,5 +52,23 @@ final class ExportFileHelper
         return $realBase !== false
             && $realPath !== false
             && ($realPath === $realBase || str_starts_with($realPath, $realBase . DIRECTORY_SEPARATOR));
+    }
+
+    /**
+     * Deletes an export file. A path outside the export folder is left alone, but counts as gone.
+     */
+    public static function deleteFile(string $path): bool
+    {
+        if (!is_file($path) || !self::isInsideExportPath($path)) {
+            return true;
+        }
+
+        if (@unlink($path)) {
+            return true;
+        }
+
+        Craft::warning(sprintf('Could not delete export file "%s".', $path), 'data-export-builder');
+
+        return false;
     }
 }

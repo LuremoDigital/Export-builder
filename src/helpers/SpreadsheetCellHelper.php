@@ -18,7 +18,8 @@ final class SpreadsheetCellHelper
 
         $trimmed = ltrim($value);
         $isFormulaPrefix = str_starts_with($trimmed, '=')
-            || str_starts_with($trimmed, '+')
+            // An international phone number is not a formula, and has to stay usable.
+            || (str_starts_with($trimmed, '+') && !preg_match('/^\+\d[\d\s().-]*$/', $trimmed))
             || str_starts_with($trimmed, '@')
             || (str_starts_with($trimmed, '-') && !preg_match('/^-\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/', $trimmed));
 

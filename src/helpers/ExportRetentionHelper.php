@@ -9,17 +9,14 @@ use DateTimeZone;
 
 final class ExportRetentionHelper
 {
-    public const ALLOWED_DAYS = [7, 30, 90];
+    public const MAX_DAYS = 3650;
 
+    /** The number of days to keep a file, or null to keep it. */
     public static function normalizeDays(mixed $value): ?int
     {
-        if ($value === null || $value === '' || $value === 'never') {
-            return null;
-        }
-
         $days = is_numeric($value) ? (int)$value : 0;
 
-        return in_array($days, self::ALLOWED_DAYS, true) ? $days : null;
+        return $days > 0 ? min($days, self::MAX_DAYS) : null;
     }
 
     public static function isExpired(mixed $finishedAt, int $retentionDays, DateTimeImmutable $now): bool

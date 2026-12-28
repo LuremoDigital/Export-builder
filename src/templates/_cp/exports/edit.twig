@@ -1,0 +1,451 @@
+{% extends "_layouts/cp" %}
+{% import "_includes/forms" as forms %}
+
+{% set isNew = template.id is null %}
+{% set title = isNew ? 'New {type} export'|t('data-export-builder', {type: typeLabel|lower}) : template.name %}
+{% set crumbs = [{label: 'Exports'|t('data-export-builder'), url: cpUrl('data-export-builder/exports')}] %}
+{% set fullPageForm = true %}
+{% set filters = template.filters %}
+{% set settings = template.settings %}
+
+{% set tabs = {
+    data: {label: 'Data'|t('data-export-builder'), url: '#data', class: 'columns' in errorTabs ? 'error'},
+    filters: {label: 'Filters'|t('data-export-builder'), url: '#filters', class: 'filters' in errorTabs ? 'error'},
+    file: {label: 'File and delivery'|t('data-export-builder'), url: '#file', class: 'file' in errorTabs ? 'error'},
+    schedule: {label: 'Schedule'|t('data-export-builder'), url: '#schedule', class: 'schedule' in errorTabs ? 'error'},
+} %}
+{% if not isNew %}
+    {% set tabs = tabs|merge({history: {label: 'History'|t('data-export-builder'), url: '#history'}}) %}
+{% endif %}
+
+{% macro proNotice(text) %}
+    <div class="deb-pro">
+        <p><strong>{{ 'Included in the Pro edition.'|t('data-export-builder') }}</strong> {{ text }}</p>
+        {% if currentUser.admin %}
+            <p><a class="go" href="{{ url('plugin-store/data-export-builder') }}">{{ 'See the editions'|t('data-export-builder') }}</a></p>
+        {% endif %}
+    </div>
+{% endmacro %}
+
+{% block actionButton %}
+    {% if canRun %}
+        <button type="submit" class="btn" name="run" value="1">{{ 'Save and run'|t('data-export-builder') }}</button>
+    {% endif %}
+    <button type="submit" class="btn submit">{{ 'Save'|t('data-export-builder') }}</button>
+{% endblock %}
+
+{% block content %}
+    {{ actionInput('data-export-builder/templates/save') }}
+    {{ hiddenInput('elementType', template.elementType) }}
+    {% if not isNew %}{{ hiddenInput('templateId', template.id) }}{% endif %}
+
+    {% if overdue %}
+        {% include 'data-export-builder/_cp/exports/_includes/overdue' %}
+    {% endif %}
+    {% if template.hasErrors('elementType') %}{{ forms.errorList(template.getErrors('elementType')) }}{% endif %}
+
+    <div id="data">
+        {{ forms.textField({
+            label: 'Name'|t('data-export-builder'),
+            id: 'name',
+            name: 'name',
+            value: template.name,
+            errors: template.getErrors('name'),
+            required: true,
+            autofocus: isNew and not template.name,
+        }) }}
+
+        {% if payload.sources|length > 1 or payload.sites|length > 2 or payload.forms|length > 1 %}
+            <div class="deb-row">
+                {% if payload.sources|length > 1 %}
+                    {{ forms.selectField({
+                        label: payload.sourceLabel|t('data-export-builder'),
+                        id: 'sourceUid',
+                        name: 'filters[sourceUid]',
+                        options: payload.sources,
+                        value: template.getSourceUid(),
+                        inputAttributes: {'data-deb-reload': true},
+                    }) }}
+                {% endif %}
+                {% if payload.forms|length > 1 %}
+                    {{ forms.selectField({
+                        label: 'Form'|t('data-export-builder'),
+                        id: 'formId',
+                        name: 'filters[formId]',
+                        options: payload.forms,
+                        value: filters.formId ?? '',
+                        inputAttributes: {'data-deb-reload': true},
+                    }) }}
+                {% endif %}
+                {% if payload.sites|length > 2 %}
+                    {{ forms.selectField({
+                        label: 'Site'|t('data-export-builder'),
+                        id: 'siteUid',
+                        name: 'filters[siteUid]',
+                        options: payload.sites,
+                        value: filters.siteUid ?? '',
+                    }) }}
+                {% endif %}
+            </div>
+        {% endif %}
+
+        {{ forms.errorList(template.getErrors('fields')) }}
+        <div class="deb-picker">
+            <section class="deb-picker__fields" aria-labelledby="deb-fields-heading">
+                <h2 id="deb-fields-heading">{{ 'Available fields'|t('data-export-builder') }}</h2>
+                <div class="texticon search icon">
+                    <input type="search" class="text fullwidth" data-deb-search autocomplete="off" placeholder="{{ 'Search fields'|t('data-export-builder') }}" aria-label="{{ 'Search fields'|t('data-export-builder') }}">
+                </div>
+                <div class="deb-picker__list" data-deb-fields></div>
+            </section>
+            <section class="deb-picker__columns" aria-labelledby="deb-columns-heading">
+                <h2 id="deb-columns-heading">{{ 'Columns in the file'|t('data-export-builder') }} <span class="light" data-deb-column-count></span></h2>
+                <ol class="deb-columns" data-deb-columns></ol>
+                <div class="deb-columns__empty" data-deb-columns-empty hidden>
+                    <p>{{ 'Tick the fields that you want in the file.'|t('data-export-builder') }}</p>
+                    <div class="flex" data-deb-presets></div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <div id="filters" class="hidden">
+        {{ forms.errorList(template.getErrors('filters')) }}
+
+        <div class="deb-row">
+            {{ forms.selectField({
+                label: 'Period'|t('data-export-builder'),
+                id: 'date-range',
+                name: 'filters[dateRange]',
+                options: dateRanges|map(range => {value: range.value, label: range.label|t('data-export-builder')}),
+                value: dateRange,
+                inputAttributes: {'data-deb-range': true},
+            }) }}
+            {% if payload.dateFields|length > 1 %}
+                <div data-deb-when-range>
+                    {{ forms.selectField({
+                        label: 'By which date'|t('data-export-builder'),
+                        id: 'date-field',
+                        name: 'filters[dateField]',
+                        options: payload.dateFields,
+                        value: filters.dateField ?? '',
+                    }) }}
+                </div>
+            {% endif %}
+            <div class="deb-row" data-deb-when-range="custom">
+                {{ forms.textField({label: 'From'|t('data-export-builder'), id: 'date-from', name: 'filters[dateFrom]', type: 'date', value: filters.dateFrom ?? ''}) }}
+                {{ forms.textField({label: 'Up to and including'|t('data-export-builder'), id: 'date-to', name: 'filters[dateTo]', type: 'date', value: filters.dateTo ?? ''}) }}
+            </div>
+        </div>
+
+        {% if payload.statuses is not empty %}
+            {{ forms.checkboxGroupField({
+                label: 'Status'|t('data-export-builder'),
+                instructions: 'Leave empty for every status.'|t('data-export-builder'),
+                id: 'statuses',
+                name: 'filters[statuses]',
+                options: payload.statuses,
+                values: filters.statuses ?? [],
+            }) }}
+        {% endif %}
+
+        {% if payload.supportsCompletedFilter %}
+            {{ forms.lightswitchField({
+                label: 'Completed orders only'|t('data-export-builder'),
+                instructions: 'Leaves out carts.'|t('data-export-builder'),
+                id: 'completed-only',
+                name: 'filters[completedOnly]',
+                on: filters.completedOnly ?? false,
+            }) }}
+        {% endif %}
+
+        {% if payload.supportsKeywordFilter %}
+            {{ forms.textField({
+                label: 'Search words'|t('data-export-builder'),
+                instructions: 'Works like the search box above a list in the control panel.'|t('data-export-builder'),
+                id: 'keyword',
+                name: 'filters[keyword]',
+                value: filters.keyword ?? '',
+            }) }}
+        {% endif %}
+
+        <fieldset class="field" data-deb-conditions-section>
+            <legend class="deb-legend">{{ 'Conditions'|t('data-export-builder') }}</legend>
+            <div class="instructions"><p>{{ 'Only rows that match every condition are exported.'|t('data-export-builder') }}</p></div>
+            <div class="deb-rules" data-deb-conditions></div>
+            <button type="button" class="btn add icon dashed" data-deb-add-condition>{{ 'Add a condition'|t('data-export-builder') }}</button>
+        </fieldset>
+
+        <fieldset class="field" data-deb-relations-section>
+            <legend class="deb-legend">{{ 'Related to'|t('data-export-builder') }}</legend>
+            <div class="instructions"><p>{{ 'Only rows that are related to one of the chosen items are exported.'|t('data-export-builder') }}</p></div>
+            <div class="deb-rules" data-deb-relations></div>
+            <button type="button" class="btn add icon dashed" data-deb-add-relation>{{ 'Add a relation'|t('data-export-builder') }}</button>
+        </fieldset>
+    </div>
+
+    <section class="deb-preview" data-deb-preview aria-labelledby="deb-preview-heading">
+        <header class="deb-preview__header">
+            <h2 id="deb-preview-heading">{{ 'Preview'|t('data-export-builder') }}</h2>
+            <p class="light" role="status" data-deb-preview-status></p>
+        </header>
+        <div class="deb-preview__body" data-deb-preview-body tabindex="0" role="region" aria-labelledby="deb-preview-heading"></div>
+    </section>
+
+    <div id="file" class="hidden">
+        {{ forms.selectField({
+            label: 'File format'|t('data-export-builder'),
+            id: 'format',
+            name: 'format',
+            options: formats|map(format => {
+                value: format.value,
+                label: format.proOnly and not isPro ? '{format} (Pro)'|t('data-export-builder', {format: format.label}) : format.label,
+                disabled: format.proOnly and not isPro and format.value != template.format,
+            }),
+            value: template.format,
+            errors: template.getErrors('format'),
+            toggle: true,
+            targetPrefix: 'format-',
+        }) }}
+        <div id="format-csv" class="{{ template.format != 'csv' ? 'hidden' }}">
+            <div class="deb-row">
+                {{ forms.selectField({
+                    label: 'Separated by'|t('data-export-builder'),
+                    id: 'csv-delimiter',
+                    name: 'settings[csv][delimiter]',
+                    options: {
+                        comma: 'Comma'|t('data-export-builder'),
+                        semicolon: 'Semicolon'|t('data-export-builder'),
+                        tab: 'Tab'|t('data-export-builder'),
+                    },
+                    value: settings.csv.delimiter ?? 'comma',
+                    instructions: 'Excel in most European languages expects a semicolon.'|t('data-export-builder'),
+                }) }}
+                {{ forms.lightswitchField({
+                    label: 'Mark as UTF-8 for Excel'|t('data-export-builder'),
+                    id: 'csv-bom',
+                    name: 'settings[csv][bom]',
+                    on: settings.csv.bom ?? false,
+                    instructions: 'Turn on if Excel shows é or ü wrongly.'|t('data-export-builder'),
+                }) }}
+            </div>
+        </div>
+
+        <hr>
+        <h2>{{ 'Delivery'|t('data-export-builder') }}</h2>
+        {% if isPro %}
+            {{ forms.errorList(template.getErrors('delivery')) }}
+            {{ forms.textareaField({
+                label: 'Email the file to'|t('data-export-builder'),
+                instructions: 'One address per line. An environment variable works too.'|t('data-export-builder'),
+                id: 'email-recipients',
+                name: 'settings[delivery][emailRecipients]',
+                rows: 2,
+                value: delivery.emailRecipients|join('\n'),
+                errors: template.getErrors('emailRecipients'),
+            }) }}
+            {{ forms.textField({
+                label: 'Email subject'|t('data-export-builder'),
+                id: 'email-subject',
+                name: 'settings[delivery][emailSubject]',
+                value: delivery.emailSubject,
+                placeholder: 'Export ready: {name}'|t('data-export-builder', {name: template.name ?: '…'}),
+            }) }}
+            {% if volumeOptions|length > 1 %}
+                <div class="deb-row">
+                    {{ forms.selectField({
+                        label: 'Copy the file to a volume'|t('data-export-builder'),
+                        id: 'remote-volume',
+                        name: 'settings[delivery][remoteVolumeUid]',
+                        options: volumeOptions,
+                        value: delivery.remoteVolumeUid,
+                    }) }}
+                    {{ forms.textField({
+                        label: 'Folder in the volume'|t('data-export-builder'),
+                        id: 'remote-subpath',
+                        name: 'settings[delivery][remoteSubpath]',
+                        value: delivery.remoteSubpath,
+                        placeholder: 'exports/orders',
+                    }) }}
+                </div>
+                {{ forms.lightswitchField({
+                    label: 'Also keep the file on this server'|t('data-export-builder'),
+                    instructions: 'When off, the file can only be downloaded from the volume.'|t('data-export-builder'),
+                    id: 'keep-local-copy',
+                    name: 'settings[delivery][keepLocalCopy]',
+                    on: delivery.keepLocalCopy,
+                }) }}
+            {% endif %}
+            {{ forms.autosuggestField({
+                label: 'Webhook URL'|t('data-export-builder'),
+                instructions: 'Gets a POST request with the details of the run when the file is ready.'|t('data-export-builder'),
+                id: 'webhook-url',
+                name: 'settings[delivery][webhookUrl]',
+                suggestEnvVars: true,
+                value: delivery.webhookUrl,
+                errors: template.getErrors('webhookUrl'),
+            }) }}
+            {{ forms.autosuggestField({
+                label: 'Webhook secret'|t('data-export-builder'),
+                instructions: 'Signs the request, so that the receiver can check who sent it.'|t('data-export-builder'),
+                id: 'webhook-secret',
+                name: 'settings[delivery][webhookSecret]',
+                suggestEnvVars: true,
+                value: delivery.webhookSecret,
+            }) }}
+        {% else %}
+            {{ _self.proNotice('Email the file, copy it to a volume or call a webhook after every run.'|t('data-export-builder')) }}
+        {% endif %}
+
+        <hr>
+        <a class="fieldtoggle" data-target="deb-advanced">{{ 'Advanced'|t('data-export-builder') }}</a>
+        <div id="deb-advanced" class="{{ template.hasErrors('handle') or template.hasErrors('queueThreshold') ? '' : 'hidden' }}">
+            {{ forms.textField({
+                label: 'Handle'|t('data-export-builder'),
+                instructions: 'Used in file names and webhooks. Leave empty to base it on the name.'|t('data-export-builder'),
+                id: 'handle',
+                name: 'handle',
+                class: 'code',
+                value: template.handle,
+                errors: template.getErrors('handle'),
+            }) }}
+            {{ forms.textField({
+                label: 'Delete files after (days)'|t('data-export-builder'),
+                instructions: 'Leave empty to keep them.'|t('data-export-builder'),
+                id: 'retention-days',
+                name: 'settings[retentionDays]',
+                type: 'number',
+                min: 1,
+                size: 6,
+                value: settings.retentionDays ?? '',
+            }) }}
+            {% if isPro %}
+                {{ forms.textField({
+                    label: 'Run in the background from (rows)'|t('data-export-builder'),
+                    instructions: 'Exports with more rows go through the queue. Smaller ones are ready right away. 0 always uses the queue.'|t('data-export-builder'),
+                    id: 'queue-threshold',
+                    name: 'settings[queueThreshold]',
+                    type: 'number',
+                    min: 0,
+                    size: 6,
+                    value: settings.queueThreshold ?? 1000,
+                    errors: template.getErrors('queueThreshold'),
+                }) }}
+            {% endif %}
+        </div>
+    </div>
+
+    <div id="schedule" class="hidden">
+        {% if isPro %}
+            {{ forms.errorList(template.getErrors('schedule')) }}
+            {{ forms.lightswitchField({
+                label: 'Run on a schedule'|t('data-export-builder'),
+                id: 'schedule-enabled',
+                name: 'settings[schedule][enabled]',
+                on: schedule.enabled,
+                toggle: 'schedule-settings',
+            }) }}
+            <div id="schedule-settings" class="{{ not schedule.enabled ? 'hidden' }}">
+                <div class="deb-row">
+                    {{ forms.selectField({
+                        label: 'How often'|t('data-export-builder'),
+                        id: 'frequency',
+                        name: 'settings[schedule][frequency]',
+                        options: {
+                            hourly: 'Every hour'|t('data-export-builder'),
+                            daily: 'Every day'|t('data-export-builder'),
+                            weekly: 'Every week'|t('data-export-builder'),
+                            monthly: 'Every month'|t('data-export-builder'),
+                        },
+                        value: schedule.frequency,
+                        inputAttributes: {'data-deb-frequency': true},
+                    }) }}
+                    <div data-deb-when-frequency="hourly">
+                        {{ forms.textField({
+                            label: 'Minutes past the hour'|t('data-export-builder'),
+                            id: 'schedule-minute',
+                            name: 'settings[schedule][minute]',
+                            type: 'number',
+                            min: 0,
+                            max: 59,
+                            size: 4,
+                            value: schedule.minute,
+                        }) }}
+                    </div>
+                    <div data-deb-when-frequency="monthly">
+                        {{ forms.textField({
+                            label: 'Day of the month'|t('data-export-builder'),
+                            id: 'schedule-month-day',
+                            name: 'settings[schedule][monthDay]',
+                            type: 'number',
+                            min: 1,
+                            max: 31,
+                            size: 4,
+                            value: schedule.monthDay,
+                        }) }}
+                    </div>
+                    <div data-deb-when-frequency="daily weekly monthly">
+                        {{ forms.textField({
+                            label: 'Time'|t('data-export-builder'),
+                            id: 'schedule-time',
+                            name: 'settings[schedule][time]',
+                            type: 'time',
+                            value: '%02d:%02d'|format(schedule.hour, schedule.minute),
+                        }) }}
+                    </div>
+                </div>
+                <p class="light" data-deb-when-frequency="monthly">{{ 'In a shorter month, the export runs on the last day.'|t('data-export-builder') }}</p>
+                <div data-deb-when-frequency="weekly">
+                    {{ forms.checkboxGroupField({
+                        label: 'On'|t('data-export-builder'),
+                        id: 'weekdays',
+                        name: 'settings[schedule][weekdays]',
+                        options: {
+                            mon: 'Monday'|t('app'),
+                            tue: 'Tuesday'|t('app'),
+                            wed: 'Wednesday'|t('app'),
+                            thu: 'Thursday'|t('app'),
+                            fri: 'Friday'|t('app'),
+                            sat: 'Saturday'|t('app'),
+                            sun: 'Sunday'|t('app'),
+                        },
+                        values: template.hasErrors('weekdays') ? [] : schedule.weekdays,
+                        errors: template.getErrors('weekdays'),
+                    }) }}
+                </div>
+                {{ forms.textareaField({
+                    label: 'Email when a scheduled run fails'|t('data-export-builder'),
+                    instructions: 'One address per line.'|t('data-export-builder'),
+                    id: 'notify-emails',
+                    name: 'settings[schedule][notifyEmails]',
+                    rows: 2,
+                    value: schedule.notifyEmails|join('\n'),
+                    errors: template.getErrors('notifyEmails'),
+                }) }}
+                <div class="deb-hint">
+                    <p>{{ 'Schedules need a cron job on the server. Add this line once, for all exports together:'|t('data-export-builder') }}</p>
+                    <p><code>*/5 * * * * php {{ alias('@root') }}/craft data-export-builder/scheduler/run</code></p>
+                    <p class="light">{{ 'Times are in {timezone}.'|t('data-export-builder', {timezone: craft.app.timeZone}) }}</p>
+                </div>
+            </div>
+        {% else %}
+            {{ _self.proNotice('Run this export every hour, day, week or month, and get an email if it fails.'|t('data-export-builder')) }}
+        {% endif %}
+    </div>
+
+    {% if not isNew %}
+        <div id="history" class="hidden">
+            {% include 'data-export-builder/_cp/exports/_includes/history' %}
+        </div>
+    {% endif %}
+{% endblock %}
+
+{% block details %}
+    {% if template.id %}
+        {% include 'data-export-builder/_cp/exports/_includes/meta' %}
+    {% endif %}
+{% endblock %}
+
+{% js %}
+    new Craft.ExportBuilderEditor(document.getElementById('main-form'), {{ editorSettings|json_encode|raw }});
+{% endjs %}

@@ -5,229 +5,376 @@ declare(strict_types=1);
 namespace Luremo\DataExportBuilder\controllers;
 
 use Craft;
+use craft\base\ElementInterface;
+use craft\elements\User;
 use craft\web\Controller;
+use craft\web\UploadedFile;
+use JsonException;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
+use Luremo\DataExportBuilder\helpers\DateFilterHelper;
 use Luremo\DataExportBuilder\helpers\ExportFileHelper;
 use Luremo\DataExportBuilder\helpers\ExportFormatHelper;
+use Luremo\DataExportBuilder\helpers\FieldValueHelper;
+use Luremo\DataExportBuilder\models\ExportTemplate;
 use Luremo\DataExportBuilder\Plugin;
+use Luremo\DataExportBuilder\services\ScheduleService;
+use Luremo\DataExportBuilder\services\TemplateService;
 use Luremo\DataExportBuilder\web\assets\cp\CpAsset;
-use JsonException;
+use yii\base\UserException;
+use yii\web\BadRequestHttpException;
 use yii\web\ForbiddenHttpException;
 use yii\web\NotFoundHttpException;
 use yii\web\Response;
-use yii\web\ServerErrorHttpException;
-use yii\web\UploadedFile;
 
+/**
+ * The control panel pages, and everything that changes an export's setup.
+ */
 final class TemplatesController extends Controller
 {
     protected array|bool|int $allowAnonymous = false;
 
-    public function beforeAction($action): bool
-    {
-        if (!parent::beforeAction($action)) {
-            return false;
-        }
+    /** The editor tab on which an error has to be shown. */
+    private const ERROR_TABS = [
+        'columns' => ['name', 'fields', 'elementType'],
+        'filters' => ['filters'],
+        'file' => ['format', 'queueThreshold', 'delivery', 'emailRecipients', 'webhookUrl', 'handle'],
+        'schedule' => ['schedule', 'weekdays', 'notifyEmails'],
+    ];
 
-        if (!Craft::$app->getUser()->checkPermission('manageDataExports')) {
-            throw new ForbiddenHttpException('You do not have permission to manage export templates.');
-        }
-
-        return true;
-    }
-
+    /**
+     * The list of exports, for everyone who can do something with them.
+     */
     public function actionIndex(): Response
     {
-        Craft::$app->getView()->registerAssetBundle(CpAsset::class);
+        $this->requireAnyPermission();
+        $exports = Plugin::$plugin->get('exports');
+        $exports->failStaleRuns();
 
-        return $this->renderTemplate('data-export-builder/_cp/exports/index', [
-            'templates' => Plugin::$plugin->get('templates')->getAllTemplates(),
-            'isProEdition' => CapabilityHelper::isProEdition(),
+        $templates = $this->templates()->getAllTemplates();
+        $schedules = Plugin::$plugin->get('schedules');
+
+        return $this->page('index', [
+            'templates' => $templates,
+            'runs' => $this->templates()->getLatestRuns(),
+            'elementTypes' => array_column(CapabilityHelper::allElementTypes(), 'label', 'handle'),
+            'nextRuns' => array_map($schedules->getNextRunDate(...), $templates),
+            'overdue' => array_map($schedules->isOverdue(...), $templates),
         ]);
     }
 
-    public function actionEdit(?int $templateId = null): Response
+    /**
+     * The first step of a new export: what should be in it?
+     */
+    public function actionNew(): Response
     {
-        Craft::$app->getView()->registerAssetBundle(CpAsset::class);
+        $this->requirePermission('manageDataExports');
 
-        $template = $templateId
-            ? Plugin::$plugin->get('templates')->getTemplateById($templateId)
-            : Plugin::$plugin->get('templates')->createTemplateFromRequest([]);
+        return $this->page('new', [
+            'elementTypes' => array_map(
+                static fn(array $type): array => $type + ['presets' => Plugin::$plugin->get('presets')->getPresetsForElementType($type['handle'])],
+                CapabilityHelper::allElementTypes()
+            ),
+        ]);
+    }
 
-        if ($template === null) {
-            throw new NotFoundHttpException('Export template not found.');
+    public function actionEdit(?int $templateId = null, ?string $elementType = null, ?ExportTemplate $template = null): Response
+    {
+        $this->requireAnyPermission();
+        $template ??= $templateId !== null ? $this->template($templateId) : $this->newTemplate((string)$elementType);
+        Plugin::$plugin->get('exports')->failStaleRuns();
+
+        $runs = $template->id !== null ? $this->templates()->getRunsForTemplate($template->id) : [];
+        $variables = [
+            'template' => $template,
+            'typeLabel' => array_column(CapabilityHelper::allElementTypes(), 'label', 'handle')[$template->elementType] ?? $template->elementType,
+            'runs' => $runs,
+            'users' => User::find()
+                ->id(array_filter(array_merge([$template->creatorId], array_column($runs, 'triggeredByUserId'))) ?: false)
+                ->status(null)
+                ->indexBy('id')
+                ->all(),
+            'nextRun' => Plugin::$plugin->get('schedules')->getNextRunDate($template),
+            'overdue' => Plugin::$plugin->get('schedules')->isOverdue($template),
+        ];
+
+        if (!Craft::$app->getUser()->checkPermission('manageDataExports')) {
+            return $template->id !== null ? $this->page('view', $variables) : throw new ForbiddenHttpException('You do not have permission to manage exports.');
         }
 
-        $fieldPayload = Plugin::$plugin->get('fieldDiscovery')->getDiscoveryPayload(
-            $template->elementType,
-            (string)($template->filters['sectionUid'] ?? ''),
-            false,
-            isset($template->filters['formId']) ? (int)$template->filters['formId'] : null
-        );
+        $payload = $this->discoveryPayload($template);
+        $delivery = Plugin::$plugin->get('deliveries')->normalizeSettings($template->settings);
+        $payload['sources'] = self::keepMissingOptions($payload['sources'], $template->getSourceUid());
+        foreach (['sites' => 'siteUid', 'forms' => 'formId', 'statuses' => 'statuses'] as $list => $filter) {
+            $payload[$list] = self::keepMissingOptions($payload[$list], $template->filters[$filter] ?? null);
+        }
 
-        return $this->renderTemplate('data-export-builder/_cp/exports/_edit', [
-            'template' => $template,
-            'fieldPayload' => $fieldPayload,
-            'isProEdition' => CapabilityHelper::isProEdition(),
-            'formatOptions' => ExportFormatHelper::optionsForEdition(CapabilityHelper::getEdition()),
-            'formatInstructions' => ExportFormatHelper::formatInstructionsForEdition(CapabilityHelper::getEdition()),
-            'elementTypeOptions' => Plugin::$plugin->get('fieldDiscovery')->getElementTypeOptions(),
-            'runs' => $template->id ? Plugin::$plugin->get('templates')->getRunsForTemplate($template->id) : [],
-            'volumeOptions' => Plugin::$plugin->get('deliveries')->getVolumeOptions(),
-            'nextScheduledRun' => Plugin::$plugin->get('schedules')->getNextRunDate($template),
+        return $this->page('edit', $variables + [
+            'payload' => $payload,
+            'editorSettings' => [
+                'payload' => $payload,
+                'columns' => array_map(static fn(object $field): array => [
+                    'path' => $field->fieldPath,
+                    'label' => $field->columnLabel,
+                    'settings' => (object)$field->settings,
+                ], $template->getFieldsSorted()),
+                'conditions' => $template->filters['fieldConditions'] ?? [],
+                'relations' => $this->relationsWithLabels($template),
+                'dateFormats' => array_map(
+                    static fn(string $format): array => ['value' => $format, 'label' => (new \DateTime('2026-12-31 14:30'))->format($format)],
+                    array_keys(FieldValueHelper::DATE_FORMATS)
+                ),
+            ],
+            'dateRanges' => DateFilterHelper::rangeOptions(),
+            'dateRange' => DateFilterHelper::normalizeRange($template->filters),
+            'formats' => ExportFormatHelper::all(),
+            'schedule' => Plugin::$plugin->get('schedules')->normalizeSettings($template->settings),
+            'weekdays' => ScheduleService::WEEKDAYS,
+            'delivery' => $delivery,
+            'volumeOptions' => self::keepMissingOptions(Plugin::$plugin->get('deliveries')->getVolumeOptions(), $delivery['remoteVolumeUid']),
+            'errorTabs' => array_keys(array_filter(
+                self::ERROR_TABS,
+                static fn(array $attributes): bool => array_intersect($attributes, array_keys($template->getErrors())) !== []
+            )),
         ]);
+    }
+
+    /**
+     * The fields and filters for another section, group or form.
+     */
+    public function actionFields(): Response
+    {
+        $this->requirePostRequest();
+        $this->requireAcceptsJson();
+        $this->requirePermission('manageDataExports');
+
+        return $this->asJson($this->discoveryPayload($this->templates()->createTemplateFromRequest($this->request->getBodyParams())));
     }
 
     public function actionSave(): ?Response
     {
         $this->requirePostRequest();
+        $this->requirePermission('manageDataExports');
 
-        $request = Craft::$app->getRequest();
-        $templateId = $request->getBodyParam('templateId');
-        $existing = $templateId ? Plugin::$plugin->get('templates')->getTemplateById((int)$templateId) : null;
-
-        if ($templateId && $existing === null) {
-            throw new NotFoundHttpException('Export template not found.');
-        }
-
-        $bodyParams = $request->getBodyParams();
-        $filters = is_array($bodyParams['filters'] ?? null) ? $bodyParams['filters'] : [];
-        $fieldPayload = Plugin::$plugin->get('fieldDiscovery')->getDiscoveryPayload(
-            (string)($bodyParams['elementType'] ?? $existing?->elementType ?? 'entries'),
-            (string)($filters['sectionUid'] ?? ''),
-            false,
-            isset($filters['formId']) ? (int)$filters['formId'] : null
+        $templateId = $this->request->getBodyParam('templateId');
+        $template = $this->templates()->createTemplateFromRequest(
+            $this->request->getBodyParams(),
+            $templateId ? $this->template((int)$templateId) : null
         );
-        $template = Plugin::$plugin->get('templates')->createTemplateFromRequest(
-            $bodyParams,
-            $existing,
-            $fieldPayload
-        );
+        $template->creatorId ??= (int)Craft::$app->getUser()->getId();
 
-        if ($template->creatorId === null) {
-            $template->creatorId = (int)Craft::$app->getUser()->getId();
+        if (!$this->templates()->saveTemplate($template)) {
+            $this->setFailFlash(Plugin::t('Couldn’t save export.'));
+            Craft::$app->getUrlManager()->setRouteParams(['template' => $template]);
+
+            return null;
         }
 
-        if (!Plugin::$plugin->get('templates')->saveTemplate($template)) {
-            Craft::$app->getView()->registerAssetBundle(CpAsset::class);
-            Craft::$app->getSession()->setError('Could not save export template.');
+        $url = 'data-export-builder/exports/' . $template->id;
+        if (!$this->request->getBodyParam('run')) {
+            $this->setSuccessFlash(Plugin::t('Export saved.'));
 
-            return $this->renderTemplate('data-export-builder/_cp/exports/_edit', [
-                'template' => $template,
-                'fieldPayload' => $fieldPayload,
-                'isProEdition' => CapabilityHelper::isProEdition(),
-                'formatOptions' => ExportFormatHelper::optionsForEdition(CapabilityHelper::getEdition()),
-            'formatInstructions' => ExportFormatHelper::formatInstructionsForEdition(CapabilityHelper::getEdition()),
-                'elementTypeOptions' => Plugin::$plugin->get('fieldDiscovery')->getElementTypeOptions(),
-                'runs' => $template->id ? Plugin::$plugin->get('templates')->getRunsForTemplate((int)$template->id) : [],
-                'volumeOptions' => Plugin::$plugin->get('deliveries')->getVolumeOptions(),
-                'nextScheduledRun' => Plugin::$plugin->get('schedules')->getNextRunDate($template),
-            ]);
+            return $this->redirect($url);
         }
 
-        Craft::$app->getSession()->setNotice('Export template saved.');
+        $this->requirePermission('runDataExports');
+        try {
+            Plugin::$plugin->get('exports')->runTemplate($template, (int)Craft::$app->getUser()->getId());
+            $this->setSuccessFlash(Plugin::t('Export saved and started.'));
+        } catch (UserException $exception) {
+            $this->setFailFlash($exception->getMessage());
+        }
 
-        return $this->redirect('data-export-builder/exports/' . $template->id);
+        return $this->redirect($url . '#history');
     }
 
-    public function actionDuplicate(?int $templateId = null): Response
+    public function actionDuplicate(): Response
     {
         $this->requirePostRequest();
+        $this->requirePermission('manageDataExports');
+        $duplicate = $this->templates()->duplicateTemplate(
+            $this->template((int)$this->request->getRequiredBodyParam('templateId')),
+            (int)Craft::$app->getUser()->getId()
+        );
 
-        $templateId ??= (int)Craft::$app->getRequest()->getRequiredBodyParam('templateId');
+        if ($duplicate->id === null) {
+            $this->setFailFlash(implode(' ', $duplicate->getFirstErrors()));
 
-        $template = Plugin::$plugin->get('templates')->getTemplateById($templateId);
-        if ($template === null) {
-            throw new NotFoundHttpException('Export template not found.');
+            return $this->redirect('data-export-builder/exports');
         }
 
-        $duplicate = Plugin::$plugin->get('templates')->duplicateTemplate($template, (int)Craft::$app->getUser()->getId());
-        Craft::$app->getSession()->setNotice('Export template duplicated.');
+        $this->setSuccessFlash(Plugin::t('Export duplicated. Its schedule is turned off.'));
 
         return $this->redirect('data-export-builder/exports/' . $duplicate->id);
     }
 
     public function actionExportConfig(int $templateId): Response
     {
-        $template = Plugin::$plugin->get('templates')->getTemplateById($templateId);
-        if ($template === null) {
-            throw new NotFoundHttpException('Export template not found.');
-        }
+        $this->requirePermission('manageDataExports');
+        $template = $this->template($templateId);
 
-        $fileName = ExportFileHelper::sanitizeFileName($template->handle ?: $template->name) . '.json';
-        try {
-            $json = json_encode(
-                Plugin::$plugin->get('templates')->exportTemplateConfig($template),
-                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
-            );
-        } catch (JsonException $exception) {
-            throw new ServerErrorHttpException('Could not encode export template config.', 0, $exception);
-        }
-
-        $response = Craft::$app->getResponse();
-        $response->format = Response::FORMAT_RAW;
-        $response->getHeaders()
-            ->set('Content-Type', 'application/json; charset=UTF-8')
-            ->set('Content-Disposition', 'attachment; filename="' . $fileName . '"');
-        $response->content = $json . "\n";
-
-        return $response;
+        return $this->response->sendContentAsFile(
+            json_encode($this->templates()->exportTemplateConfig($template), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n",
+            ExportFileHelper::sanitizeFileName($template->handle ?: $template->name) . '.json',
+            ['mimeType' => 'application/json']
+        );
     }
 
     public function actionImport(): Response
     {
         $this->requirePostRequest();
-
-        $file = UploadedFile::getInstanceByName('templateFile');
-        if ($file === null || $file->tempName === '' || $file->error !== UPLOAD_ERR_OK) {
-            Craft::$app->getSession()->setError('Choose a template JSON file to import.');
-
-            return $this->redirect('data-export-builder/exports');
-        }
+        $this->requirePermission('manageDataExports');
 
         try {
-            $payload = json_decode((string)file_get_contents($file->tempName), true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
-            Craft::$app->getSession()->setError('Template import failed: invalid JSON.');
+            $template = $this->importTemplate(UploadedFile::getInstanceByName('templateFile'));
+        } catch (UserException $exception) {
+            $this->setFailFlash($exception->getMessage());
 
             return $this->redirect('data-export-builder/exports');
         }
 
-        if (!is_array($payload)) {
-            Craft::$app->getSession()->setError('Template import failed: JSON must contain an object.');
-
-            return $this->redirect('data-export-builder/exports');
-        }
-
-        if (!is_array($payload['template'] ?? null)) {
-            Craft::$app->getSession()->setError('Template import failed: JSON must contain a template object.');
-
-            return $this->redirect('data-export-builder/exports');
-        }
-
-        $templates = Plugin::$plugin->get('templates');
-        $template = $templates->createTemplateFromImport($payload, (int)Craft::$app->getUser()->getId());
-        $template->handle = $templates->generateUniqueHandle($template->handle);
-
-        if (!$templates->saveTemplate($template)) {
-            Craft::$app->getSession()->setError('Template import failed: ' . implode(' ', $template->getFirstErrors()));
-
-            return $this->redirect('data-export-builder/exports');
-        }
-
-        Craft::$app->getSession()->setNotice('Export template imported.');
+        $this->setSuccessFlash(Plugin::t('Export imported. Check it before you run it.'));
 
         return $this->redirect('data-export-builder/exports/' . $template->id);
     }
 
-    public function actionDelete(?int $templateId = null): Response
+    public function actionDelete(): Response
     {
         $this->requirePostRequest();
-
-        $templateId ??= (int)Craft::$app->getRequest()->getRequiredBodyParam('templateId');
-
-        Plugin::$plugin->get('templates')->deleteTemplate($templateId);
-        Craft::$app->getSession()->setNotice('Export template deleted.');
+        $this->requirePermission('manageDataExports');
+        $this->templates()->deleteTemplate((int)$this->request->getRequiredBodyParam('templateId'));
+        $this->setSuccessFlash(Plugin::t('Export deleted.'));
 
         return $this->redirect('data-export-builder/exports');
+    }
+
+    /**
+     * @throws UserException
+     */
+    private function importTemplate(?UploadedFile $file): ExportTemplate
+    {
+        if ($file === null || $file->getHasError()) {
+            throw new UserException(Plugin::t('Choose a file that was made with “Export settings”.'));
+        }
+
+        try {
+            $payload = json_decode((string)file_get_contents($file->tempName), true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            $payload = null;
+        }
+
+        if (!is_array($payload) || !is_array($payload['template'] ?? null)) {
+            throw new UserException(Plugin::t('This file does not hold an export. Choose a file that was made with “Export settings”.'));
+        }
+
+        $template = $this->templates()->createTemplateFromImport($payload, (int)Craft::$app->getUser()->getId());
+        $template->handle = $this->templates()->generateUniqueHandle($template->handle ?: $template->name);
+
+        // A section or field may not exist here yet. The editor then says so.
+        if (!$this->templates()->saveTemplate($template, false)) {
+            throw new UserException(Plugin::t('The export could not be imported.') . ' ' . implode(' ', $template->getFirstErrors()));
+        }
+
+        return $template;
+    }
+
+    private function newTemplate(string $elementType): ExportTemplate
+    {
+        if (!CapabilityHelper::supportsElementTypeHandle($elementType)) {
+            throw new BadRequestHttpException('This type of data is not available.');
+        }
+
+        $presets = array_column(Plugin::$plugin->get('presets')->getPresetsForElementType($elementType), null, 'handle');
+        $preset = $presets[$this->request->getQueryParam('preset')] ?? null;
+
+        return $this->templates()->createTemplateFromRequest([
+            'name' => $preset !== null ? $preset['label'] : '',
+            'elementType' => $elementType,
+            'filters' => $preset['filters'] ?? ($elementType === 'orders' ? ['completedOnly' => true] : []),
+            'fields' => array_map(static fn(array $field): array => [
+                'fieldPath' => $field['path'],
+                'columnLabel' => $field['label'],
+                'settings' => $field['settings'] ?? [],
+            ], $preset['fields'] ?? []),
+            'settings' => ['schedule' => ['notifyEmails' => [(string)Craft::$app->getUser()->getIdentity()?->email]]],
+        ]);
+    }
+
+    /**
+     * @return array<int, array{field:string,targets:array<int, array{id:int,label:string}>}>
+     */
+    private function relationsWithLabels(ExportTemplate $template): array
+    {
+        return array_map(static fn(array $relation): array => [
+            'field' => $relation['field'],
+            'targets' => array_map(static function(int $id): array {
+                $element = Craft::$app->getElements()->getElementById($id, null, '*');
+
+                return [
+                    'id' => $id,
+                    'label' => $element instanceof ElementInterface ? $element->getUiLabel() : Plugin::t('Deleted ({id})', ['id' => $id]),
+                ];
+            }, $relation['targetIds']),
+        ], $template->filters['relations'] ?? []);
+    }
+
+    /**
+     * Keeps a saved choice in the list when what it points to is gone. Otherwise the browser shows
+     * the first option, and saving would quietly export something else.
+     *
+     * @param array<int, array{label:string,value:mixed}> $options
+     * @return array<int, array{label:string,value:mixed}>
+     */
+    private static function keepMissingOptions(array $options, mixed $saved): array
+    {
+        foreach (array_diff(array_map(strval(...), array_filter((array)$saved)), array_map(strval(...), array_column($options, 'value'))) as $value) {
+            $options[] = ['label' => Plugin::t('No longer exists ({value})', ['value' => $value]), 'value' => $value];
+        }
+
+        return $options;
+    }
+
+    /** @return array<string, mixed> */
+    private function discoveryPayload(ExportTemplate $template): array
+    {
+        return Plugin::$plugin->get('fieldDiscovery')->getDiscoveryPayload(
+            $template->elementType,
+            $template->getSourceUid(),
+            $template->filters['formId'] ?? null
+        );
+    }
+
+    /** @param array<string, mixed> $variables */
+    private function page(string $name, array $variables): Response
+    {
+        $this->getView()->registerAssetBundle(CpAsset::class);
+        $user = Craft::$app->getUser();
+
+        return $this->renderTemplate('data-export-builder/_cp/exports/' . $name, $variables + [
+            'isPro' => CapabilityHelper::isProEdition(),
+            'canManage' => $user->checkPermission('manageDataExports'),
+            'canRun' => $user->checkPermission('runDataExports'),
+        ]);
+    }
+
+    private function requireAnyPermission(): void
+    {
+        foreach (['manageDataExports', 'runDataExports', 'downloadDataExports'] as $permission) {
+            if (Craft::$app->getUser()->checkPermission($permission)) {
+                return;
+            }
+        }
+
+        throw new ForbiddenHttpException('You do not have permission to see exports.');
+    }
+
+    private function template(int $templateId): ExportTemplate
+    {
+        return $this->templates()->getTemplateById($templateId)
+            ?? throw new NotFoundHttpException('Export not found.');
+    }
+
+    private function templates(): TemplateService
+    {
+        return Plugin::$plugin->get('templates');
     }
 }
