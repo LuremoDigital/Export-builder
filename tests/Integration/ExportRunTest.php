@@ -10,7 +10,7 @@ use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\models\ExportRun;
 use Luremo\DataExportBuilder\records\ExportRunRecord;
 use Luremo\DataExportBuilder\records\ExportTemplateRecord;
-use OpenSpout\Reader\XLSX\Reader;
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx as XlsxReader;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 final class ExportRunTest extends IntegrationTestCase
@@ -349,16 +349,6 @@ final class ExportRunTest extends IntegrationTestCase
 
     private function countXlsxRows(string $path): int
     {
-        $reader = new Reader();
-        $reader->open($path);
-        $count = 0;
-        foreach ($reader->getSheetIterator() as $sheet) {
-            foreach ($sheet->getRowIterator() as $row) {
-                $count++;
-            }
-        }
-        $reader->close();
-
-        return $count;
+        return array_sum(array_column((new XlsxReader())->listWorksheetInfo($path), 'totalRows'));
     }
 }

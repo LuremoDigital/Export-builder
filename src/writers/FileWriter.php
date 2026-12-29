@@ -6,13 +6,13 @@ namespace Luremo\DataExportBuilder\writers;
 
 use yii\base\Exception;
 
-/** The plain-file part that the CSV and JSON writers share. */
+/** The plain-file part that the CSV, JSON and XLSX writers share. */
 abstract class FileWriter implements ExportWriter
 {
     /** @var resource|null */
     protected $handle = null;
 
-    public function __construct(protected readonly string $filePath)
+    public function __construct(protected string $filePath)
     {
     }
 
