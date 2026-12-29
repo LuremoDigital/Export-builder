@@ -11,6 +11,7 @@ use craft\db\Query;
 use craft\elements\db\ElementQueryInterface;
 use craft\errors\SiteNotFoundException;
 use craft\helpers\Db;
+use Luremo\DataExportBuilder\events\ExportQueryEvent;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\helpers\DateFilterHelper;
 use Luremo\DataExportBuilder\helpers\FilterApplier;
@@ -34,6 +35,9 @@ use yii\base\UserException;
  */
 final class QueryService extends Component
 {
+    /** Lets other code change which rows an export has. The preview and the count follow. */
+    public const EVENT_DEFINE_QUERY = 'defineQuery';
+
     /**
      * @throws UserException if a filter cannot be applied as saved
      */
@@ -52,6 +56,13 @@ final class QueryService extends Component
             FilterApplier::applyTo($query, $this->filterPlan($template), $template->elementType);
         }
 
+        if ($this->hasEventHandlers(self::EVENT_DEFINE_QUERY)) {
+            $event = new ExportQueryEvent(['template' => $template, 'query' => $query]);
+            $this->trigger(self::EVENT_DEFINE_QUERY, $event);
+            $query = $event->query;
+        }
+
+        // Last, so that no other code can bring back rows that were already sent.
         if ($template->exportsOnlyNewRows()) {
             $this->leaveOutExportedRows($query, $template);
         }
@@ -70,7 +81,7 @@ final class QueryService extends Component
 
         $discovery = Plugin::$plugin->get('fieldDiscovery');
         $paths = $discovery->getEagerLoadPaths(
-            array_map(static fn(ExportField $field): string => $field->fieldPath, $template->getFieldsSorted()),
+            array_merge(...array_map(static fn(ExportField $field): array => $field->getSourcePaths(), $template->getFieldsSorted())),
             $discovery->getEagerLoadableFields($template->elementType)
         );
 

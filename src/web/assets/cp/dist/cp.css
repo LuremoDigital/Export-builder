@@ -289,6 +289,30 @@
   touch-action: none;
 }
 
+.deb-column__custom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  gap: var(--s);
+  padding: 0 14px 10px 40px;
+}
+
+.deb-column__custom .select,
+.deb-column__custom select {
+  inline-size: 100%;
+}
+
+.deb-columns__custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--xs) var(--s);
+  margin-block-start: var(--s);
+}
+
+.deb-columns__custom p {
+  margin: 0;
+}
+
 .deb-column__settings {
   display: flex;
   flex-wrap: wrap;
@@ -408,7 +432,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .deb-column__label {
+  .deb-column__label,
+  .deb-column__custom {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }

@@ -222,6 +222,10 @@ final class TemplateService extends Component
             $template->addError('format', Plugin::t('This file format needs the Pro edition.'));
         }
 
+        if (array_filter($template->fields, static fn(ExportField $field): bool => $field->isCustom()) !== [] && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
+            $template->addError('fields', Plugin::t('Custom columns need the Pro edition.'));
+        }
+
         $settings = $template->settings;
         if (
             (int)($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD) !== ExportService::DEFAULT_QUEUE_THRESHOLD
@@ -545,15 +549,20 @@ final class TemplateService extends Component
             }
 
             $pathSegments = explode('.', $fieldPath);
-            $defaultColumnLabel = (string)(end($pathSegments) ?: $fieldPath);
             $columnLabel = self::scalarString($field['columnLabel'] ?? '');
 
-            $models[] = new ExportField([
+            $model = new ExportField([
                 'fieldPath' => $fieldPath,
-                'columnLabel' => $columnLabel !== '' ? $columnLabel : $defaultColumnLabel,
+                'columnLabel' => $columnLabel !== '' ? $columnLabel : (string)(end($pathSegments) ?: $fieldPath),
                 'sortOrder' => (int)($field['sortOrder'] ?? ($index + 1)),
                 'settings' => $this->normalizeFieldSettings($field['settings'] ?? null),
             ]);
+            if ($model->isCustom()) {
+                $model->settings['template'] = self::scalarString($field['settings']['template'] ?? '');
+                $model->columnLabel = $columnLabel !== '' ? $columnLabel : Plugin::t('Custom column');
+            }
+
+            $models[] = $model;
         }
 
         usort($models, static fn(ExportField $a, ExportField $b): int => $a->sortOrder <=> $b->sortOrder);

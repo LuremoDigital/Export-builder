@@ -75,7 +75,7 @@ final class FieldValueHelper
      * Finds the columns whose field was renamed or deleted. They would be empty without a reason.
      *
      * @param ExportField[] $fields
-     * @return string[] column labels
+     * @return ExportField[]
      */
     public static function missingColumns(mixed $element, array $fields): array
     {
@@ -83,13 +83,16 @@ final class FieldValueHelper
             return [];
         }
 
-        $missing = array_filter($fields, static function(ExportField $field) use ($element): bool {
-            $name = explode('.', $field->fieldPath)[0];
+        return array_values(array_filter($fields, static function(ExportField $field) use ($element): bool {
+            foreach ($field->getSourcePaths() as $path) {
+                $name = explode('.', $path)[0];
+                if (!$element->canGetProperty($name) && !$element->hasMethod($name)) {
+                    return true;
+                }
+            }
 
-            return !$element->canGetProperty($name) && !$element->hasMethod($name);
-        });
-
-        return array_values(array_map(static fn(ExportField $field): string => $field->columnLabel, $missing));
+            return false;
+        }));
     }
 
     public static function normalizeResolvedValue(

@@ -12,6 +12,8 @@ use craft\commerce\models\Transaction;
 use craft\commerce\Plugin as Commerce;
 use craft\elements\Address;
 use craft\helpers\Db;
+use Luremo\DataExportBuilder\helpers\TableColumnHelper;
+use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\models\ExportTemplate;
 
 final class CommerceAccountingExportTest extends IntegrationTestCase
@@ -151,6 +153,29 @@ final class CommerceAccountingExportTest extends IntegrationTestCase
 
         self::assertEqualsCanonicalizing([1, 2], array_column($rows, 'Qty'));
         self::assertEqualsCanonicalizing(['CHAIN-02', 'RING-01'], array_column($rows, 'SKU'));
+    }
+
+    public function testACustomColumnFollowsTheProductOfItsRow(): void
+    {
+        $template = $this->lineItemTemplate(self::PERIOD);
+        $template->fields[] = new ExportField(['fieldPath' => 'custom:1', 'columnLabel' => 'Line', 'sortOrder' => 99, 'settings' => ['template' => '{number}/{lineItems.sku}']]);
+        self::assertTrue($this->plugin()->get('templates')->saveTemplate($template));
+        $lines = array_map(static fn(array $row): ?string => end($row), array_slice($this->csvRows($this->runExport($template)), 1));
+
+        self::assertEqualsCanonicalizing([$this->order->number . '/CHAIN-02', $this->order->number . '/RING-01'], $lines);
+    }
+
+    /** The columns of the order list, exported from that list. */
+    public function testEveryColumnOfTheOrderList(): void
+    {
+        $attributes = array_map(strval(...), array_keys(Craft::$app->getElementSources()->getAvailableTableAttributes(Order::class)));
+        $columns = TableColumnHelper::columns(Order::class, '*', $attributes);
+        $row = $this->plugin()->get('exports')->exportTableColumns(Order::find()->id($this->order->id), $columns)[0];
+
+        self::assertCount(count($columns), $row);
+        self::assertSame($row, array_filter($row, is_scalar(...)));
+        self::assertSame((float)$this->order->totalPrice, (float)$row[array_column($columns, 'columnLabel', 'fieldPath')['totalPrice']]);
+        self::assertDoesNotMatchRegularExpression('/<(?:div|span|a|svg|craft-)\b/i', implode(' ', $row));
     }
 
     /** @param array<string, mixed> $filters */

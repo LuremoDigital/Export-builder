@@ -18,6 +18,7 @@ final class CapabilityHelperTest extends TestCase
         self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_ADVANCED_QUEUE));
         self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_FORM_SUBMISSIONS));
         self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_NEW_ROWS));
+        self::assertFalse(CapabilityHelper::editionHasFeature(Plugin::EDITION_LITE, CapabilityHelper::FEATURE_CUSTOM_COLUMNS));
     }
 
     public function testProEditionIncludesOperationalFeatures(): void
@@ -28,6 +29,7 @@ final class CapabilityHelperTest extends TestCase
         self::assertTrue(CapabilityHelper::editionHasFeature(Plugin::EDITION_PRO, CapabilityHelper::FEATURE_ADVANCED_QUEUE));
         self::assertTrue(CapabilityHelper::editionHasFeature(Plugin::EDITION_PRO, CapabilityHelper::FEATURE_FORM_SUBMISSIONS));
         self::assertTrue(CapabilityHelper::editionHasFeature(Plugin::EDITION_PRO, CapabilityHelper::FEATURE_NEW_ROWS));
+        self::assertTrue(CapabilityHelper::editionHasFeature(Plugin::EDITION_PRO, CapabilityHelper::FEATURE_CUSTOM_COLUMNS));
     }
 
     public function testFormatSupportMatchesEdition(): void

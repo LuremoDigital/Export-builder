@@ -115,6 +115,12 @@
                     <p>{{ 'Tick the fields that you want in the file.'|t('data-export-builder') }}</p>
                     <div class="flex" data-deb-presets></div>
                 </div>
+                {% if isPro %}
+                    <div class="deb-columns__custom">
+                        <button type="button" class="btn add icon dashed" data-deb-add-custom aria-describedby="deb-custom-help">{{ 'Add a custom column'|t('data-export-builder') }}</button>
+                        <p id="deb-custom-help" class="light">{{ 'A fixed text, or fields put together, such as {example}.'|t('data-export-builder', {example: 'WEB-{id}'}) }}</p>
+                    </div>
+                {% endif %}
             </section>
         </div>
     </div>
