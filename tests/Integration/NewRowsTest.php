@@ -115,6 +115,42 @@ final class NewRowsTest extends IntegrationTestCase
         }
     }
 
+    public function testAnEditInLiteKeepsWhatWasSetUpWithPro(): void
+    {
+        $templates = $this->plugin()->get('templates');
+        $payload = ['name' => 'Renamed', 'elementType' => 'users', 'fields' => [['fieldPath' => 'username']]];
+        $template = $this->template(['filters' => ['onlyNewRows' => '1'], 'settings' => [
+            'queueThreshold' => '50',
+            'schedule' => ['enabled' => '1', 'frequency' => 'hourly'],
+            'delivery' => ['sftp' => ['host' => 'sftp.example.test', 'username' => 'me', 'password' => 'secret']],
+        ]] + $payload);
+        $before = $templates->getTemplateById((int)$template->id);
+
+        $this->plugin()->edition = Plugin::EDITION_LITE;
+        try {
+            $edited = $templates->createTemplateFromRequest($payload, $templates->getTemplateById((int)$template->id));
+            self::assertTrue($templates->saveTemplate($edited), json_encode($edited->getErrors()) ?: '');
+            $after = $templates->getTemplateById((int)$template->id);
+            self::assertSame('Renamed', $after->name);
+            self::assertSame($before->settings, $after->settings);
+            self::assertTrue($after->exportsOnlyNewRows());
+
+            // Lite still cannot set these up.
+            $edited->settings['delivery']['sftp']['host'] = 'other.example.test';
+            $edited->settings['queueThreshold'] = 60;
+            self::assertFalse($templates->saveTemplate($edited));
+            self::assertEqualsCanonicalizing(['delivery', 'queueThreshold'], array_keys($edited->getErrors()));
+            $new = $templates->createTemplateFromRequest(['filters' => ['onlyNewRows' => '1']] + $payload);
+            self::assertFalse($templates->saveTemplate($new));
+
+            $this->expectException(\yii\base\UserException::class);
+            $this->expectExceptionMessage('Pro edition');
+            $this->plugin()->get('exports')->runTemplate($after, null);
+        } finally {
+            $this->plugin()->edition = Plugin::EDITION_PRO;
+        }
+    }
+
     private function user(string $name): User
     {
         $user = new User(['username' => $name, 'email' => $name . '@example.test']);

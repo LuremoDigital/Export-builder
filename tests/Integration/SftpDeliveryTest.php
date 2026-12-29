@@ -76,6 +76,38 @@ final class SftpDeliveryTest extends IntegrationTestCase
         self::assertSame(['users.csv'], $this->files());
     }
 
+    public function testRowsStayNewWhenTheirOnlyDestinationIsRemoved(): void
+    {
+        $templates = $this->plugin()->get('templates');
+        $exports = $this->plugin()->get('exports');
+        $template = $this->sftpTemplate(filters: ['onlyNewRows' => '1']);
+        $sftp = $template->settings['delivery']['sftp'];
+        $run = $exports->runTemplate($template, 1, true);
+
+        $template->settings['delivery']['sftp'] = ['host' => ''] + $sftp;
+        self::assertTrue($templates->saveTemplate($template));
+        $run = $exports->performRun((int)$run->id);
+        self::assertSame(ExportRun::STATUS_FAILED, $run->status);
+        self::assertStringContainsString('delivery settings changed', (string)$run->errorMessage);
+
+        $template->settings['delivery']['sftp'] = $sftp;
+        self::assertTrue($templates->saveTemplate($template));
+        $next = $this->send($template);
+        self::assertSame(ExportRun::STATUS_COMPLETED, $next->status, (string)$next->errorMessage);
+        self::assertSame($run->rowCount, $next->rowCount);
+        self::assertSame(0, $this->send($template)->rowCount);
+    }
+
+    public function testAFileThatCannotBeReplacedStays(): void
+    {
+        $template = $this->sftpTemplate(fileName: 'users.csv');
+        // A folder with the name of the file stands for anything that refuses the last step.
+        mkdir($this->folder . '/users.csv');
+
+        self::assertSame(ExportRun::STATUS_FAILED, $this->send($template)->status);
+        self::assertSame(['users.csv'], $this->files(), 'The temporary file is gone.');
+    }
+
     public function testProblemsAreExplained(): void
     {
         foreach ([

@@ -62,7 +62,8 @@ final class DeliveryService extends Component
             'host' => $text('host'),
             'port' => $text('port') !== '' ? (int)$text('port') : 22,
             'username' => $text('username'),
-            'password' => $text('password'),
+            // Spaces around it can be part of the password.
+            'password' => $text('password') !== '' ? (string)$sftp['password'] : '',
             'privateKey' => $text('privateKey'),
             'fingerprint' => $text('fingerprint'),
             'folder' => $text('folder'),
@@ -154,8 +155,9 @@ final class DeliveryService extends Component
         }
 
         // The columns are those of when the run was started. New recipients may not be meant to see them.
+        // Without any destination left, the rows would count as sent while nobody got them.
         $mark = $run->templateSnapshot['destinations'] ?? null;
-        if ($channels !== [] && $mark !== null && $mark !== $this->destinationMark($template->settings)) {
+        if ($errors === [] && $mark !== null && $mark !== $this->destinationMark($template->settings)) {
             $errors[] = Plugin::t('The delivery settings changed after this run was started, so the file was not sent. Check the file, then choose “Try again” to send it with the new settings.');
             $channels = [];
         }
@@ -412,10 +414,10 @@ final class DeliveryService extends Component
 
             if (
                 !$sftp->put($partial, (string)$run->filePath, SFTP::SOURCE_LOCAL_FILE)
-                || ($exists && !$sftp->delete($target, false))
-                || !$sftp->rename($partial, $target)
+                || !($exists ? self::replaceOnSftp($sftp, $partial, $target) : $sftp->rename($partial, $target))
             ) {
                 Craft::error('SFTP: ' . $sftp->getLastSFTPError(), 'data-export-builder');
+                $sftp->delete($partial, false);
                 throw new UserException(Plugin::t('The file could not be saved on the SFTP server. Check that the folder exists, and that the user may write in it.'));
             }
         } catch (UserException $exception) {
@@ -425,6 +427,27 @@ final class DeliveryService extends Component
         } finally {
             $sftp->disconnect();
         }
+    }
+
+    /** Replaces a file in one step, or else keeps the old one until the new one has its name. */
+    private static function replaceOnSftp(SFTP $sftp, string $partial, string $target): bool
+    {
+        if (($sftp->getSupportedExtensions()['posix-rename@openssh.com'] ?? null) === '1') {
+            return $sftp->posix_rename($partial, $target);
+        }
+
+        $old = $partial . '.old';
+        if ($sftp->is_dir($target) || !$sftp->rename($target, $old)) {
+            return false;
+        }
+        if (!$sftp->rename($partial, $target)) {
+            $sftp->rename($old, $target);
+
+            return false;
+        }
+        $sftp->delete($old, false);
+
+        return true;
     }
 
     /** Written the way OpenSSH shows it. */
