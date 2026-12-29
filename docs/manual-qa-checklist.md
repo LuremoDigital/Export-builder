@@ -98,6 +98,14 @@
 - Volume: configure a Craft asset volume, run an export, and confirm a copy is uploaded.
 - `Keep local downloadable copy`: confirm the local run file is retained after remote upload when enabled.
 
+- SFTP: leave the fingerprint empty, run the export, and confirm that nothing is sent and the run shows the fingerprint. Fill it in, choose “Try again”, and confirm the file arrives under the chosen name.
+- SFTP: as a user who is not an admin, confirm the settings are not shown and survive a save.
+
+## Only New Rows (Pro)
+
+- Run the export twice and confirm the second file has no rows. Add an element and confirm that only that one is in the third file and in the preview.
+- Make a delivery fail and confirm the rows are in the next run again.
+
 ## Failure Behavior
 
 - Point webhook/email delivery at an invalid endpoint/address and confirm the run is marked failed with a stored error message, and is retryable from the CP.

@@ -70,6 +70,8 @@ final class ExportController extends Controller
         $this->requireAcceptsJson();
         $this->requirePermission('manageDataExports');
         $template = Plugin::$plugin->get('templates')->createTemplateFromRequest($this->request->getBodyParams());
+        // Which rows are new depends on the earlier runs of this export.
+        $template->id = (int)$this->request->getBodyParam('templateId') ?: null;
 
         try {
             $preview = Plugin::$plugin->get('exports')->preview($template);

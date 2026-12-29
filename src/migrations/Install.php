@@ -27,11 +27,19 @@ final class Install extends Migration
         $version2->db = $this->db;
         $version2->safeUp();
 
+        $exportedRows = new m261229_120000_exported_rows();
+        $exportedRows->db = $this->db;
+        $exportedRows->safeUp();
+
         return true;
     }
 
     public function safeDown(): bool
     {
+        $exportedRows = new m261229_120000_exported_rows();
+        $exportedRows->db = $this->db;
+        $exportedRows->safeDown();
+
         $indexes = new m260318_133301_add_indexes_and_constraints();
         $indexes->db = $this->db;
         $indexes->safeDown();

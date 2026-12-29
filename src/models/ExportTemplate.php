@@ -57,6 +57,14 @@ final class ExportTemplate extends Model
     }
 
     /**
+     * Whether rows that were in an earlier successful run are left out.
+     */
+    public function exportsOnlyNewRows(): bool
+    {
+        return !empty($this->filters['onlyNewRows']);
+    }
+
+    /**
      * @return ExportField[]
      */
     public function getFieldsSorted(): array

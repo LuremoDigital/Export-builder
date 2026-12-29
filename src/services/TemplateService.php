@@ -31,6 +31,13 @@ use yii\base\UserException;
 
 final class TemplateService extends Component
 {
+    /** Settings that the editor of Lite does not show. */
+    private const PRO_SETTINGS = [
+        'queueThreshold' => CapabilityHelper::FEATURE_ADVANCED_QUEUE,
+        'schedule' => CapabilityHelper::FEATURE_SCHEDULES,
+        'delivery' => CapabilityHelper::FEATURE_DELIVERY,
+    ];
+
     /**
      * @return ExportTemplate[]
      */
@@ -133,7 +140,8 @@ final class TemplateService extends Component
             }
         }
 
-        $this->validateEditionAccess($template);
+        $saved = $template->id ? $this->getTemplateById($template->id) : null;
+        $this->validateEditionAccess($template, $saved);
         $this->validateSchedule($template);
         $this->validateDelivery($template);
 
@@ -144,7 +152,12 @@ final class TemplateService extends Component
 
         if (!$template->hasErrors('elementType')) {
             try {
-                $validateFilters ? Plugin::$plugin->get('queries')->build($template) : DateFilterHelper::assertUsable($template->filters);
+                $checked = clone $template;
+                if ($saved?->exportsOnlyNewRows() && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_NEW_ROWS)) {
+                    // Lite does not run an export that was set up like this with Pro, but the rest of it can be changed.
+                    $checked->filters['onlyNewRows'] = false;
+                }
+                $validateFilters ? Plugin::$plugin->get('queries')->build($checked) : DateFilterHelper::assertUsable($template->filters);
             } catch (UserException $exception) {
                 $template->addError('filters', $exception->getMessage());
             }
@@ -212,7 +225,7 @@ final class TemplateService extends Component
         return true;
     }
 
-    private function validateEditionAccess(ExportTemplate $template): void
+    private function validateEditionAccess(ExportTemplate $template, ?ExportTemplate $saved): void
     {
         if (!CapabilityHelper::supportsElementTypeHandle($template->elementType)) {
             $template->addError('elementType', Plugin::t('This type of data needs the Pro edition, or a plugin that is not installed.'));
@@ -223,30 +236,34 @@ final class TemplateService extends Component
         }
 
         $settings = $template->settings;
+        // What was set up with Pro may stay in the export. Lite does not use it.
+        $isChanged = static fn(string $key): bool => ($settings[$key] ?? null) != ($saved?->settings[$key] ?? null);
         if (
-            (int)($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD) !== ExportService::DEFAULT_QUEUE_THRESHOLD
+            $isChanged('queueThreshold')
+            && (int)($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD) !== ExportService::DEFAULT_QUEUE_THRESHOLD
             && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_ADVANCED_QUEUE)
         ) {
             $template->addError('queueThreshold', Plugin::t('Changing when an export goes to the queue needs the Pro edition.'));
         }
 
-        if (!empty($settings['schedule']['enabled']) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
+        if ($isChanged('schedule') && !empty($settings['schedule']['enabled']) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
             $template->addError('schedule', Plugin::t('Schedules need the Pro edition.'));
         }
 
         $delivery = is_array($settings['delivery'] ?? null) ? $settings['delivery'] : [];
         if (
-            !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)
-            && array_filter(array_intersect_key($delivery, ['emailRecipients' => 1, 'webhookUrl' => 1, 'remoteVolumeUid' => 1])) !== []
+            $isChanged('delivery')
+            && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)
+            && array_filter(array_intersect_key($delivery, ['emailRecipients' => 1, 'webhookUrl' => 1, 'remoteVolumeUid' => 1]) + ['sftp' => $delivery['sftp']['host'] ?? '']) !== []
         ) {
-            $template->addError('delivery', Plugin::t('Delivery by email, webhook or volume needs the Pro edition.'));
+            $template->addError('delivery', Plugin::t('Delivery by email, webhook, volume or SFTP needs the Pro edition.'));
         }
     }
 
     private function validateSchedule(ExportTemplate $template): void
     {
         $schedule = is_array($template->settings['schedule'] ?? null) ? $template->settings['schedule'] : [];
-        if (empty($schedule['enabled'])) {
+        if (empty($schedule['enabled']) || !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_SCHEDULES)) {
             return;
         }
 
@@ -259,6 +276,10 @@ final class TemplateService extends Component
 
     private function validateDelivery(ExportTemplate $template): void
     {
+        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
+            return;
+        }
+
         $delivery = is_array($template->settings['delivery'] ?? null) ? $template->settings['delivery'] : [];
         $this->validateEmails($template, 'emailRecipients', $delivery['emailRecipients'] ?? []);
 
@@ -269,6 +290,36 @@ final class TemplateService extends Component
             } catch (\InvalidArgumentException $exception) {
                 $template->addError('webhookUrl', $exception->getMessage());
             }
+        }
+
+        $fileName = ExportFileHelper::customFileName($template, new ExportRun(['id' => PHP_INT_MAX]));
+        if ($fileName !== null && !ExportFileHelper::isUsableFileName($fileName)) {
+            $template->addError('fileName', Plugin::t('This cannot be used as a file name. Leave out / \\ : * ? " < > |, check the words in braces, and keep it short.'));
+        }
+
+        $this->validateSftp($template, DeliveryService::normalizeSftp($delivery['sftp'] ?? null));
+    }
+
+    /**
+     * @param array{host:string,port:int,username:string,password:string,privateKey:string} $sftp
+     */
+    private function validateSftp(ExportTemplate $template, array $sftp): void
+    {
+        if ($sftp['host'] === '') {
+            return;
+        }
+
+        if (str_contains($sftp['host'], '://')) {
+            $template->addError('sftpHost', Plugin::t('Fill in only the name of the server, without sftp://.'));
+        }
+        if ($sftp['port'] < 1 || $sftp['port'] > 65535) {
+            $template->addError('sftpPort', Plugin::t('A port is a number from 1 to 65535.'));
+        }
+        if ($sftp['username'] === '') {
+            $template->addError('sftpUsername', Plugin::t('Fill in the username for the SFTP server.'));
+        }
+        if ($sftp['password'] === '' && $sftp['privateKey'] === '') {
+            $template->addError('sftpPassword', Plugin::t('Fill in a password or a private key.'));
         }
     }
 
@@ -406,6 +457,8 @@ final class TemplateService extends Component
      */
     public function createTemplateFromRequest(array $payload, ?ExportTemplate $template = null): ExportTemplate
     {
+        $savedSettings = $template?->settings ?? [];
+        $hadOnlyNewRows = (bool)$template?->exportsOnlyNewRows();
         $template ??= new ExportTemplate();
         $settings = is_array($payload['settings'] ?? null) ? $payload['settings'] : [];
         $csv = is_array($settings['csv'] ?? null) ? $settings['csv'] : [];
@@ -441,8 +494,24 @@ final class TemplateService extends Component
                 'remoteVolumeUid' => self::scalarString($delivery['remoteVolumeUid'] ?? ''),
                 'remoteSubpath' => self::scalarString($delivery['remoteSubpath'] ?? ''),
                 'keepLocalCopy' => !array_key_exists('keepLocalCopy', $delivery) || (bool)$delivery['keepLocalCopy'],
+                'fileName' => self::scalarString($delivery['fileName'] ?? ''),
+                'sftp' => DeliveryService::normalizeSftp($delivery['sftp'] ?? null),
             ],
         ];
+
+        // Without this, saving in Lite would quietly clear what was set up with Pro.
+        if (!empty($settings['removeDelivery'])) {
+            unset($savedSettings['delivery']);
+        }
+        foreach (self::PRO_SETTINGS as $key => $feature) {
+            if (isset($savedSettings[$key]) && !CapabilityHelper::hasFeature($feature)) {
+                $template->settings[$key] = $savedSettings[$key];
+            }
+        }
+        if ($hadOnlyNewRows && !isset($payload['filters']['onlyNewRows']) && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_NEW_ROWS)) {
+            $template->filters['onlyNewRows'] = true;
+        }
+
         $template->fields = $this->hydrateFieldsFromRequest(is_array($payload['fields'] ?? null) ? $payload['fields'] : []);
 
         return $template;
@@ -474,6 +543,7 @@ final class TemplateService extends Component
             'dateFrom' => $date('dateFrom'),
             'dateTo' => $date('dateTo'),
             'completedOnly' => $elementType === 'orders' && filter_var(self::scalarString($filters['completedOnly'] ?? ''), FILTER_VALIDATE_BOOLEAN),
+            'onlyNewRows' => filter_var(self::scalarString($filters['onlyNewRows'] ?? ''), FILTER_VALIDATE_BOOLEAN),
             'statuses' => $this->normalizeStringList(is_array($filters['statuses'] ?? null) ? $filters['statuses'] : []),
             'keyword' => self::scalarString($filters['keyword'] ?? ''),
             'fieldConditions' => array_map(static function(array $row): array {

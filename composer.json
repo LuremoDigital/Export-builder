@@ -22,10 +22,11 @@
     },
     "require": {
         "php": "^8.2",
-        "craftcms/cms": "^5.0",
         "ext-json": "*",
         "ext-xmlwriter": "*",
-        "ext-zip": "*"
+        "ext-zip": "*",
+        "craftcms/cms": "^5.0",
+        "phpseclib/phpseclib": "^3.0.60"
     },
     "require-dev": {
         "phpunit/phpunit": "^10.5"

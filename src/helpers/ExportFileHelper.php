@@ -34,6 +34,35 @@ final class ExportFileHelper
         return sprintf('%s-%s-%d.%s', $base, $timestamp, $run->id ?? 0, ExportFormatHelper::extension($template->format));
     }
 
+    /**
+     * The name that the user chose for the file, or null for the default one. The file on this server
+     * keeps its own name, because a chosen name can be the same for every run.
+     */
+    public static function customFileName(ExportTemplate $template, ExportRun $run): ?string
+    {
+        $pattern = trim((string)($template->settings['delivery']['fileName'] ?? ''));
+        if ($pattern === '' || !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)) {
+            return null;
+        }
+
+        $name = strtr($pattern, [
+            '{handle}' => self::sanitizeFileName($template->handle ?: $template->name),
+            '{run}' => (string)($run->id ?? 0),
+        ] + array_combine(
+            ['{year}', '{month}', '{day}', '{hour}', '{minute}', '{second}'],
+            explode(' ', date('Y m d H i s'))
+        ));
+        $extension = '.' . ExportFormatHelper::extension($template->format);
+
+        return str_ends_with(strtolower($name), $extension) ? $name : $name . $extension;
+    }
+
+    /** Whether a file can have this name everywhere it may go. An unknown placeholder leaves its braces. */
+    public static function isUsableFileName(string $name): bool
+    {
+        return preg_match('/^\.|[\/\\\\:*?"<>|{}\x00-\x1F\x7F]/u', $name) === 0 && strlen($name) <= 200;
+    }
+
     public static function buildFilePath(ExportTemplate $template, ExportRun $run): string
     {
         return self::getBaseExportPath() . DIRECTORY_SEPARATOR . self::buildFileName($template, $run);

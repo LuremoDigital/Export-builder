@@ -7,6 +7,7 @@ namespace Luremo\DataExportBuilder\services;
 use Craft;
 use craft\base\Component;
 use craft\base\ElementInterface;
+use craft\db\Query;
 use craft\elements\db\ElementQueryInterface;
 use craft\errors\SiteNotFoundException;
 use craft\helpers\Db;
@@ -15,8 +16,10 @@ use Luremo\DataExportBuilder\helpers\DateFilterHelper;
 use Luremo\DataExportBuilder\helpers\FilterApplier;
 use Luremo\DataExportBuilder\helpers\FilterSpecMapper;
 use Luremo\DataExportBuilder\models\ExportField;
+use Luremo\DataExportBuilder\models\ExportRun;
 use Luremo\DataExportBuilder\models\ExportTemplate;
 use Luremo\DataExportBuilder\Plugin;
+use Luremo\DataExportBuilder\records\ExportRunRecord;
 use verbb\formie\elements\Form as FormieForm;
 use verbb\formie\elements\Submission as FormieSubmission;
 use wheelform\db\Form as WheelformForm;
@@ -47,6 +50,10 @@ final class QueryService extends Component
         if ($query instanceof ElementQueryInterface) {
             $query->orderBy(['elements.dateCreated' => SORT_DESC, 'elements.id' => SORT_DESC, 'elements_sites.siteId' => SORT_ASC]);
             FilterApplier::applyTo($query, $this->filterPlan($template), $template->elementType);
+        }
+
+        if ($template->exportsOnlyNewRows()) {
+            $this->leaveOutExportedRows($query, $template);
         }
 
         return $query;
@@ -187,6 +194,29 @@ final class QueryService extends Component
         $dateFields = array_column(Plugin::$plugin->get('fieldDiscovery')->getDateFieldOptions($template->elementType), 'value');
         $dateField = $template->filters['dateField'] ?? null;
         $query->{in_array($dateField, $dateFields, true) ? $dateField : $dateFields[0]}($range);
+    }
+
+    /**
+     * Looks at what was exported, not at dates: an order can be paid, or an entry published, long after it was made.
+     */
+    private function leaveOutExportedRows(mixed $query, ExportTemplate $template): void
+    {
+        // Without the check, a site that went back to Lite would send everything again.
+        if (!CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_NEW_ROWS)) {
+            throw new UserException(Plugin::t('Exporting only new rows needs the Pro edition.'));
+        }
+
+        [$id, $siteId] = $query instanceof ElementQueryInterface
+            ? ['[[elements.id]]', '[[elements_sites.siteId]]']
+            : [WheelformMessage::tableName() . '.[[id]]', '0'];
+
+        $query->andWhere(['not exists', (new Query())
+            ->from(['exported' => ExportRunRecord::ROWS_TABLE])
+            ->innerJoin(['runs' => ExportRunRecord::tableName()], '[[runs.id]] = [[exported.runId]]')
+            ->where(['runs.templateId' => $template->id, 'runs.status' => ExportRun::STATUS_COMPLETED])
+            ->andWhere("[[exported.elementId]] = $id")
+            ->andWhere("[[exported.siteId]] = $siteId"),
+        ]);
     }
 
     private function wheelformQuery(ExportTemplate $template): mixed

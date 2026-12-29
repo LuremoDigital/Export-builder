@@ -125,6 +125,15 @@ final class CommerceAccountingExportTest extends IntegrationTestCase
         self::assertSame($sorted(array_slice($expected, 1)), $sorted(array_map(static fn(array $row): array => array_map(strval(...), array_values($row)), $rows)));
     }
 
+    public function testOnlyNewRowsWithARowForEachProduct(): void
+    {
+        $template = $this->accountingTemplate(self::PERIOD + ['onlyNewRows' => '1']);
+        $template->settings['lineItemRows'] = true;
+
+        self::assertGreaterThan(1, $this->runExport($template)->rowCount);
+        self::assertSame(0, $this->runExport($template)->rowCount);
+    }
+
     public function testAnOrderWithoutProductsKeepsOneRow(): void
     {
         $run = $this->runExport($this->lineItemTemplate([

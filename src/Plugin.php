@@ -35,7 +35,7 @@ final class Plugin extends BasePlugin
     public static Plugin $plugin;
 
     public bool $hasCpSection = true;
-    public string $schemaVersion = '2.0.0';
+    public string $schemaVersion = '2.1.0';
 
     public function init(): void
     {

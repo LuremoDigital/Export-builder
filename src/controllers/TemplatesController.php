@@ -37,7 +37,7 @@ final class TemplatesController extends Controller
     private const ERROR_TABS = [
         'columns' => ['name', 'fields', 'elementType'],
         'filters' => ['filters'],
-        'file' => ['format', 'queueThreshold', 'delivery', 'emailRecipients', 'webhookUrl', 'handle'],
+        'file' => ['format', 'queueThreshold', 'delivery', 'emailRecipients', 'webhookUrl', 'handle', 'fileName', 'sftpHost', 'sftpPort', 'sftpUsername', 'sftpPassword'],
         'schedule' => ['schedule', 'weekdays', 'notifyEmails'],
     ];
 
@@ -156,10 +156,13 @@ final class TemplatesController extends Controller
         $this->requirePermission('manageDataExports');
 
         $templateId = $this->request->getBodyParam('templateId');
-        $template = $this->templates()->createTemplateFromRequest(
-            $this->request->getBodyParams(),
-            $templateId ? $this->template((int)$templateId) : null
-        );
+        $template = $templateId ? $this->template((int)$templateId) : null;
+        $payload = $this->request->getBodyParams();
+        if (CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY) && !Craft::$app->getUser()->getIsAdmin()) {
+            // Whoever changes these can have the saved password, or any environment variable, sent to a server of their own.
+            $payload['settings']['delivery']['sftp'] = $template?->settings['delivery']['sftp'] ?? null;
+        }
+        $template = $this->templates()->createTemplateFromRequest($payload, $template);
         $template->creatorId ??= (int)Craft::$app->getUser()->getId();
 
         if (!$this->templates()->saveTemplate($template)) {

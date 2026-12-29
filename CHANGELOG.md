@@ -5,13 +5,18 @@
 ### Added
 
 - One row for each product in an order: a switch on the Data tab of order exports. It is off for the exports that you already have.
+- Only new rows since the last run (Pro): a switch on the Filters tab. A row that was in an earlier successful run is left out.
+- Delivery to an SFTP server (Pro), with a password or a private key.
+- Your own file names (Pro), such as `ORD_{year}{month}{day}.csv`.
 
 ### Changed
 
 - The plugin writes XLSX files itself and no longer needs openspout.
+- The plugin needs phpseclib, for SFTP. Composer installs it.
 
 ### Fixed
 
+- Saving an export in Lite no longer clears the schedule, delivery and queue settings that were made with Pro.
 - New installations work on PHP 8.2 again. Composer blocked them, because no openspout release for PHP 8.2 fixes security advisory GHSA-84qc-g7hh-cwgg.
 
 ## 2.0.1 - 2026-12-28

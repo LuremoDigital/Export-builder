@@ -47,7 +47,9 @@ Craft's own export button is fine for a quick list. Export Builder is for the ex
 - **Form submissions** from Formie and Wheel Form
 - **XLSX** with real numbers and dates, and **XML**
 - **Schedules**: every hour, day, week or month
-- **Delivery** by email, to a webhook or into an asset volume
+- **Only new rows** since the last run, so that another system does not get a row twice
+- **Delivery** by email, to a webhook, into an asset volume or to an SFTP server
+- **Your own file names**, with the date, the time or the number of the run
 - An email when a scheduled export fails
 
 ## Made for large sites
