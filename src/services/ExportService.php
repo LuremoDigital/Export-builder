@@ -149,7 +149,12 @@ final class ExportService extends Component
         $fields = $template->getFieldsSorted();
         $rows = [];
         foreach ($query->limit($limit)->all() as $element) {
-            array_push($rows, ...$this->buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT));
+            foreach ($this->buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $row) {
+                $rows[] = $row;
+                if (count($rows) === $limit) {
+                    break 2;
+                }
+            }
         }
 
         return [
@@ -160,7 +165,7 @@ final class ExportService extends Component
                     static fn(mixed $value): string => StringHelper::truncate((string)$value, 120, '…'),
                     $row
                 ),
-                array_slice($rows, 0, $limit)
+                $rows
             ),
         ];
     }
@@ -489,25 +494,20 @@ final class ExportService extends Component
      * One row, or a row for every product in an order. An order without products keeps one row.
      *
      * @param ExportField[] $fields
-     * @return array<int, array<int, mixed>>
+     * @return \Generator<int, array<int, mixed>>
      */
-    private function buildRows(mixed $element, ExportTemplate $template, array $fields, string $mode): array
+    private function buildRows(mixed $element, ExportTemplate $template, array $fields, string $mode): \Generator
     {
         if (!$template->hasLineItemRows()) {
-            return [$this->defineRow(self::buildRow($element, $fields, $mode), $element, $template, $fields, $mode)];
+            yield $this->defineRow(self::buildRow($element, $fields, $mode), $element, $template, $fields, $mode);
+
+            return;
         }
 
-        return array_map(
-            fn(mixed $lineItem): array => $this->defineRow(
-                self::buildRow($element, $fields, $mode, ['lineItems' => $lineItem]),
-                $element,
-                $template,
-                $fields,
-                $mode,
-                $lineItem
-            ),
-            array_values($element->getLineItems()) ?: [null]
-        );
+        foreach ($element->getLineItems() ?: [null] as $lineItem) {
+            $row = self::buildRow($element, $fields, $mode, ['lineItems' => $lineItem]);
+            yield $this->defineRow($row, $element, $template, $fields, $mode, $lineItem);
+        }
     }
 
     /**

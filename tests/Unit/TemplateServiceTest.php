@@ -253,9 +253,40 @@ final class TemplateServiceTest extends TestCase
             ->hasLineItemRows();
 
         self::assertTrue($hasLineItemRows('orders', ['lineItemRows' => '1']));
-        self::assertFalse($hasLineItemRows('orders', ['lineItemRows' => '']));
+        self::assertTrue($hasLineItemRows('orders', ['lineItemRows' => true]));
+        // An imported file can hold any of these.
+        foreach (['', false, 'false', '0'] as $off) {
+            self::assertFalse($hasLineItemRows('orders', ['lineItemRows' => $off]));
+        }
         self::assertFalse($hasLineItemRows('orders', []));
         self::assertFalse($hasLineItemRows('entries', ['lineItemRows' => '1']));
+    }
+
+    public function testAnEditInLiteKeepsWhatWasSetUpWithPro(): void
+    {
+        // Without a running plugin, the edition is Lite.
+        $saved = static fn(): ExportTemplate => new ExportTemplate([
+            'id' => 1,
+            'filters' => ['onlyNewRows' => true],
+            'settings' => [
+                'queueThreshold' => 50,
+                'schedule' => ['enabled' => true, 'frequency' => 'hourly'],
+                'delivery' => ['sftp' => ['host' => 'sftp.example.test']],
+            ],
+        ]);
+        $settings = $saved()->settings;
+        $service = new TemplateService();
+
+        $template = $service->createTemplateFromRequest(['name' => 'Renamed'], $saved());
+        self::assertSame('Renamed', $template->name);
+        self::assertTrue($template->exportsOnlyNewRows());
+        self::assertSame($settings, array_intersect_key($template->settings, $settings));
+
+        // These two can be turned off in Lite, or the export would never work there.
+        $template = $service->createTemplateFromRequest(['filters' => ['onlyNewRows' => ''], 'settings' => ['removeDelivery' => '1']], $saved());
+        self::assertFalse($template->exportsOnlyNewRows());
+        self::assertSame('', $template->settings['delivery']['sftp']['host']);
+        self::assertSame(50, $template->settings['queueThreshold']);
     }
 
     public function testCompletedOnlyIsForOrders(): void

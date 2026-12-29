@@ -68,6 +68,8 @@ Then give the right user groups their permissions under **Settings → Users**. 
 
 You can try every Pro feature for free on a development domain. In project config, the handles of the editions are `lite` and `pro`. Before 2.0.1, Lite was `standard`. Craft reads that as Lite, so you do not have to change it.
 
+When a site goes back to Lite, exports keep their Pro settings, also when you change and save them. The settings work again with Pro.
+
 ## Columns
 
 The list of fields holds Craft's own attributes, your custom fields, fields of related elements and fields inside Matrix. Use the gear next to a column for its settings: the date format, the number of decimals, the separator between several values, and a warning when a value is empty.
@@ -146,7 +148,7 @@ Only an admin can set up or change the SFTP server, because its password goes to
 - **Fingerprint.** The plugin only logs in to a server that it knows. If you leave the fingerprint empty, the first run stops and shows it. Check it with the owner of the server, fill it in, and choose **Try again**. It is the SHA256 fingerprint, as `ssh-keygen -l` shows it.
 - **Private key.** Fill in the path of a key file on your server, outside the web root. If the key has a password, fill that in at **Password**.
 - **Folder.** It has to exist. The file gets a temporary name that ends in `.part` until it is complete, so the user also needs the right to rename files.
-- **The same name again.** A file with the same name is replaced. With **Only new rows** it is not: the run fails, and its rows come with the next one. Use the date and time in the name to prevent that.
+- **The same name again.** A file with the same name is replaced, once the new one is complete. With **Only new rows** it is not: the run fails, and its rows come with the next one. Use the date and time in the name to prevent that.
 
 ### Webhook
 

@@ -96,26 +96,30 @@ final class ExportWriterTest extends TestCase
     public function testXlsxTextIsReadBackAsItWas(): void
     {
         $columns = array_map(static fn(int $number): string => "Column $number", range(1, 28));
-        $values = [' spaces ', '_x0041_', '007', 'a "quote" \'s', "two\nlines", ...array_fill(0, 22, ''), 'last'];
+        $values = [' spaces ', '_x0041_', '007', 'a "quote" \'s', "two\nlines", "a\rb", "a\r\nb", ...array_fill(0, 20, ''), 'last'];
         $this->write(new XlsxExportWriter($this->path, $columns), [$values]);
 
         $sheet = (new XlsxReader())->load($this->path)->getActiveSheet();
-        self::assertSame(array_slice($values, 0, 5), $sheet->rangeToArray('A2:E2', null, false, false)[0]);
+        self::assertSame(array_slice($values, 0, 7), $sheet->rangeToArray('A2:G2', null, false, false)[0]);
         self::assertSame('last', (string)$sheet->getCell('AB2')->getValue());
     }
 
     public function testXlsxDatesKeepTheirLocalTimeAndOldOnesBecomeText(): void
     {
-        $this->write(new XlsxExportWriter($this->path, ['a', 'b', 'c']), [[
+        $this->write(new XlsxExportWriter($this->path, ['a', 'b', 'c', 'd', 'e']), [[
             new \DateTimeImmutable('2026-07-01 23:45:10', new \DateTimeZone('Europe/Amsterdam')),
             new \DateTimeImmutable('1900-03-01'),
             new \DateTimeImmutable('1899-05-06 07:08:09'),
+            new \DateTimeImmutable('1900-02-28'),
+            new \DateTimeImmutable('1900-02-28 12:00:00'),
         ]]);
 
         $sheet = (new XlsxReader())->load($this->path)->getActiveSheet();
         self::assertSame('2026-07-01 23:45:10', $sheet->getCell('A2')->getFormattedValue());
         self::assertSame(61, $sheet->getCell('B2')->getValue());
         self::assertSame('1899-05-06 07:08:09', (string)$sheet->getCell('C2')->getValue());
+        self::assertSame('1900-02-28 00:00:00', (string)$sheet->getCell('D2')->getValue());
+        self::assertSame('1900-02-28 12:00:00', (string)$sheet->getCell('E2')->getValue());
     }
 
     public function testXlsxContinuesOnANewSheetWhenOneIsFull(): void

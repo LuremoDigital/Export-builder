@@ -154,13 +154,14 @@
             </div>
         </div>
 
-        {% if isPro %}
+        {% if isPro or (filters.onlyNewRows ?? false) %}
             {{ forms.lightswitchField({
                 label: 'Only new rows since the last run'|t('data-export-builder'),
                 instructions: 'Leaves out rows that were in an earlier successful run. The first run holds everything, and a row that changes later does not come back.'|t('data-export-builder'),
                 id: 'only-new-rows',
                 name: 'filters[onlyNewRows]',
                 on: filters.onlyNewRows ?? false,
+                warning: not isPro ? 'This needs the Pro edition. The export does not run until you turn it off.'|t('data-export-builder'),
             }) }}
         {% endif %}
 
@@ -405,6 +406,14 @@
             {% endif %}
         {% else %}
             {{ _self.proNotice('Email the file, copy it to a volume, put it on an SFTP server or call a webhook after every run.'|t('data-export-builder')) }}
+            {% if delivery.emailRecipients or delivery.webhookUrl or delivery.remoteVolumeUid or delivery.sftp.host %}
+                {{ forms.lightswitchField({
+                    label: 'Remove the delivery settings'|t('data-export-builder'),
+                    instructions: 'This export was set up to deliver its file. That does not work in this edition, so every run is marked as failed.'|t('data-export-builder'),
+                    id: 'remove-delivery',
+                    name: 'settings[removeDelivery]',
+                }) }}
+            {% endif %}
         {% endif %}
 
         <hr>

@@ -689,7 +689,7 @@
 
     formData() {
       const data = new FormData(this.form);
-      ['action', 'redirect', 'templateId'].forEach((name) => data.delete(name));
+      ['action', 'redirect'].forEach((name) => data.delete(name));
       return data;
     }
 

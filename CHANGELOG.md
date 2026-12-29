@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Saving an export in Lite no longer clears the schedule, delivery and queue settings that were made with Pro.
 - New installations work on PHP 8.2 again. Composer blocked them, because no openspout release for PHP 8.2 fixes security advisory GHSA-84qc-g7hh-cwgg.
 
 ## 2.0.1 - 2026-12-28
