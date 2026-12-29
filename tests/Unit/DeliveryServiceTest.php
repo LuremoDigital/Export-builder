@@ -27,4 +27,25 @@ final class DeliveryServiceTest extends TestCase
 
         self::addToAssertionCount(1);
     }
+
+    public function testTheFingerprintLooksLikeTheOneOfOpenSsh(): void
+    {
+        // Made with: ssh-keygen -lf key.pub
+        $key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPstqBC+iztqWCLw4u4Iq6tnuOTcQDgeh7l96uaQ4PHa';
+
+        self::assertSame('SHA256:ixpm9VEvEAm1rP/CQqxYPiZiOrGxUXVYDEQnCqFYbaY', (new \ReflectionMethod(DeliveryService::class, 'fingerprint'))->invoke(null, $key));
+    }
+
+    public function testSftpSettingsKeepOneShape(): void
+    {
+        $empty = ['host' => '', 'port' => 22, 'username' => '', 'password' => '', 'privateKey' => '', 'fingerprint' => '', 'folder' => ''];
+
+        self::assertSame($empty, DeliveryService::normalizeSftp(null));
+        self::assertSame(['host' => 'sftp.example.com', 'port' => 2222] + $empty, DeliveryService::normalizeSftp([
+            'host' => ' sftp.example.com ',
+            'port' => '2222',
+            'username' => ['nested'],
+            'unknown' => 'x',
+        ]));
+    }
 }

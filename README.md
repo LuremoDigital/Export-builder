@@ -59,7 +59,8 @@ Then give the right user groups their permissions under **Settings → Users**. 
 | [Formie](https://plugins.craftcms.com/formie) and [Wheel Form](https://plugins.craftcms.com/wheelform) submissions | | ✓ |
 | XLSX and XML | | ✓ |
 | Schedules | | ✓ |
-| Delivery by email, webhook or volume | | ✓ |
+| Only new rows since the last run | | ✓ |
+| Delivery by email, webhook, volume or SFTP, with your own file names | | ✓ |
 | Choose when an export goes to the queue | | ✓ |
 
 You can try every Pro feature for free on a development domain. In project config, the handles of the editions are `lite` and `pro`. Before 2.0.1, Lite was `standard`. Craft reads that as Lite, so you do not have to change it.
@@ -82,6 +83,17 @@ Text in a CSV file that a spreadsheet could read as a formula gets a `'` in fron
 
 When the field of a column was renamed or deleted, the column stays empty and the run says so.
 
+## Only new rows (Pro)
+
+Turn on **Only new rows since the last run** on the **Filters** tab when another system reads the files, and may not get a row twice.
+
+- The first run holds every row that matches your filters. After that, a row is left out once a run with it has succeeded. Runs that you start by hand count too.
+- The plugin remembers the rows themselves, not a date. An order that was made last week and is paid today is new for an export of paid orders.
+- A row that changes later does not come back. When you export orders, turn on **Completed orders only**, or a cart counts as exported before it is an order.
+- The rows of a failed run come again with the next one. If you use more than one way of delivery, a receiver that did get the failed file gets those rows twice.
+- When nothing is new, the file has no rows, but it is still delivered.
+- To start over, duplicate the export. The copy has not exported anything yet.
+
 ## Schedules (Pro)
 
 Turn on **Run on a schedule** on the **Schedule** tab, and choose how often. Then add one cron job to your server. It takes care of every export:
@@ -103,8 +115,22 @@ When the delivery settings change while a run is waiting, its file is not sent, 
 - **Email** sends the file as an attachment, up to 15 MB.
 - **Volume** copies the file to one of your asset volumes.
 - **Webhook** sends a `POST` request to a public HTTPS address.
+- **SFTP** puts the file on a server of someone else, such as a warehouse or an accounting system.
 
-Addresses, the webhook URL and the webhook secret can be environment variables. When one is missing on the server, the run is marked as failed.
+Addresses, the webhook URL and secret, and the SFTP settings (except the port) can be environment variables. When one is missing on the server, the run is marked as failed.
+
+### File name
+
+Every way of delivery uses the name that you fill in at **File name**, and so does the download. These words are replaced: `{handle}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}` and `{run}` (the number of the run). `ORD_{year}{month}{day}` becomes `ORD_20261229.csv`. The extension always fits the file format.
+
+### SFTP
+
+Only an admin can set up or change the SFTP server, because its password goes to whatever server is filled in. Others can still change the rest of the export.
+
+- **Fingerprint.** The plugin only logs in to a server that it knows. If you leave the fingerprint empty, the first run stops and shows it. Check it with the owner of the server, fill it in, and choose **Try again**. It is the SHA256 fingerprint, as `ssh-keygen -l` shows it.
+- **Private key.** Fill in the path of a key file on your server, outside the web root. If the key has a password, fill that in at **Password**.
+- **Folder.** It has to exist. The file gets a temporary name that ends in `.part` until it is complete, so the user also needs the right to rename files.
+- **The same name again.** A file with the same name is replaced. With **Only new rows** it is not: the run fails, and its rows come with the next one. Use the date and time in the name to prevent that.
 
 ### Webhook
 
@@ -113,7 +139,7 @@ The request is `multipart/form-data` with two parts: `payload` (JSON with `templ
 | Header | Value |
 | --- | --- |
 | `X-Data-Export-Builder-Timestamp` | Unix time of the request |
-| `X-Data-Export-Builder-Idempotency-Key` | The same for every attempt of one run, so that you can skip a file you already have |
+| `X-Data-Export-Builder-Idempotency-Key` | The same for every attempt of one run, so that you can skip a file you already have. With **Only new rows**, each attempt has its own, because the file can hold more rows |
 | `X-Data-Export-Builder-Signature` | Only with a secret, see below |
 
 Check the signature like this:

@@ -237,9 +237,9 @@ final class TemplateService extends Component
         $delivery = is_array($settings['delivery'] ?? null) ? $settings['delivery'] : [];
         if (
             !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_DELIVERY)
-            && array_filter(array_intersect_key($delivery, ['emailRecipients' => 1, 'webhookUrl' => 1, 'remoteVolumeUid' => 1])) !== []
+            && array_filter(array_intersect_key($delivery, ['emailRecipients' => 1, 'webhookUrl' => 1, 'remoteVolumeUid' => 1]) + ['sftp' => $delivery['sftp']['host'] ?? '']) !== []
         ) {
-            $template->addError('delivery', Plugin::t('Delivery by email, webhook or volume needs the Pro edition.'));
+            $template->addError('delivery', Plugin::t('Delivery by email, webhook, volume or SFTP needs the Pro edition.'));
         }
     }
 
@@ -269,6 +269,36 @@ final class TemplateService extends Component
             } catch (\InvalidArgumentException $exception) {
                 $template->addError('webhookUrl', $exception->getMessage());
             }
+        }
+
+        $fileName = ExportFileHelper::customFileName($template, new ExportRun(['id' => PHP_INT_MAX]));
+        if ($fileName !== null && !ExportFileHelper::isUsableFileName($fileName)) {
+            $template->addError('fileName', Plugin::t('This cannot be used as a file name. Leave out / \\ : * ? " < > |, check the words in braces, and keep it short.'));
+        }
+
+        $this->validateSftp($template, DeliveryService::normalizeSftp($delivery['sftp'] ?? null));
+    }
+
+    /**
+     * @param array{host:string,port:int,username:string,password:string,privateKey:string} $sftp
+     */
+    private function validateSftp(ExportTemplate $template, array $sftp): void
+    {
+        if ($sftp['host'] === '') {
+            return;
+        }
+
+        if (str_contains($sftp['host'], '://')) {
+            $template->addError('sftpHost', Plugin::t('Fill in only the name of the server, without sftp://.'));
+        }
+        if ($sftp['port'] < 1 || $sftp['port'] > 65535) {
+            $template->addError('sftpPort', Plugin::t('A port is a number from 1 to 65535.'));
+        }
+        if ($sftp['username'] === '') {
+            $template->addError('sftpUsername', Plugin::t('Fill in the username for the SFTP server.'));
+        }
+        if ($sftp['password'] === '' && $sftp['privateKey'] === '') {
+            $template->addError('sftpPassword', Plugin::t('Fill in a password or a private key.'));
         }
     }
 
@@ -441,6 +471,8 @@ final class TemplateService extends Component
                 'remoteVolumeUid' => self::scalarString($delivery['remoteVolumeUid'] ?? ''),
                 'remoteSubpath' => self::scalarString($delivery['remoteSubpath'] ?? ''),
                 'keepLocalCopy' => !array_key_exists('keepLocalCopy', $delivery) || (bool)$delivery['keepLocalCopy'],
+                'fileName' => self::scalarString($delivery['fileName'] ?? ''),
+                'sftp' => DeliveryService::normalizeSftp($delivery['sftp'] ?? null),
             ],
         ];
         $template->fields = $this->hydrateFieldsFromRequest(is_array($payload['fields'] ?? null) ? $payload['fields'] : []);
@@ -474,6 +506,7 @@ final class TemplateService extends Component
             'dateFrom' => $date('dateFrom'),
             'dateTo' => $date('dateTo'),
             'completedOnly' => $elementType === 'orders' && filter_var(self::scalarString($filters['completedOnly'] ?? ''), FILTER_VALIDATE_BOOLEAN),
+            'onlyNewRows' => filter_var(self::scalarString($filters['onlyNewRows'] ?? ''), FILTER_VALIDATE_BOOLEAN),
             'statuses' => $this->normalizeStringList(is_array($filters['statuses'] ?? null) ? $filters['statuses'] : []),
             'keyword' => self::scalarString($filters['keyword'] ?? ''),
             'fieldConditions' => array_map(static function(array $row): array {

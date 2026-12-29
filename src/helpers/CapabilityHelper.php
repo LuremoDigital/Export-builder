@@ -19,6 +19,7 @@ final class CapabilityHelper
     public const FEATURE_XLSX = 'xlsx';
     public const FEATURE_SCHEDULES = 'schedules';
     public const FEATURE_DELIVERY = 'delivery';
+    public const FEATURE_NEW_ROWS = 'newRows';
     public const FEATURE_FORM_SUBMISSIONS = 'formSubmissions';
     public const ELEMENT_TYPE_WHEELFORM_SUBMISSIONS = 'wheelform-submissions';
     public const ELEMENT_TYPE_FORMIE_SUBMISSIONS = 'formie-submissions';
@@ -75,6 +76,7 @@ final class CapabilityHelper
             self::FEATURE_XLSX,
             self::FEATURE_SCHEDULES,
             self::FEATURE_DELIVERY,
+            self::FEATURE_NEW_ROWS,
             self::FEATURE_FORM_SUBMISSIONS => $edition === Plugin::EDITION_PRO,
             default => true,
         };

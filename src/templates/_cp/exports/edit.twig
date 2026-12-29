@@ -148,6 +148,16 @@
             </div>
         </div>
 
+        {% if isPro %}
+            {{ forms.lightswitchField({
+                label: 'Only new rows since the last run'|t('data-export-builder'),
+                instructions: 'Leaves out rows that were in an earlier successful run. The first run holds everything, and a row that changes later does not come back.'|t('data-export-builder'),
+                id: 'only-new-rows',
+                name: 'filters[onlyNewRows]',
+                on: filters.onlyNewRows ?? false,
+            }) }}
+        {% endif %}
+
         {% if payload.statuses is not empty %}
             {{ forms.checkboxGroupField({
                 label: 'Status'|t('data-export-builder'),
@@ -245,6 +255,16 @@
         <h2>{{ 'Delivery'|t('data-export-builder') }}</h2>
         {% if isPro %}
             {{ forms.errorList(template.getErrors('delivery')) }}
+            {{ forms.textField({
+                label: 'File name'|t('data-export-builder'),
+                instructions: 'You can use {words}. Leave empty for the name below.'|t('data-export-builder', {words: '{handle} {year} {month} {day} {hour} {minute} {second} {run}'}),
+                id: 'file-name',
+                name: 'settings[delivery][fileName]',
+                class: 'code',
+                value: delivery.fileName,
+                placeholder: '{handle}-{year}{month}{day}-{hour}{minute}{second}-{run}',
+                errors: template.getErrors('fileName'),
+            }) }}
             {{ forms.textareaField({
                 label: 'Email the file to'|t('data-export-builder'),
                 instructions: 'One address per line. An environment variable works too.'|t('data-export-builder'),
@@ -303,8 +323,82 @@
                 suggestEnvVars: true,
                 value: delivery.webhookSecret,
             }) }}
+            {% if currentUser.admin %}
+                <h3>{{ 'SFTP server'|t('data-export-builder') }}</h3>
+                <p class="light">{{ 'Puts the file on a server of someone else, such as a warehouse or an accounting system. An environment variable works in every field except the port.'|t('data-export-builder') }}</p>
+                <div class="deb-row">
+                    {{ forms.autosuggestField({
+                        label: 'Server'|t('data-export-builder'),
+                        id: 'sftp-host',
+                        name: 'settings[delivery][sftp][host]',
+                        suggestEnvVars: true,
+                        value: delivery.sftp.host,
+                        placeholder: 'sftp.example.com',
+                        errors: template.getErrors('sftpHost'),
+                    }) }}
+                    {{ forms.textField({
+                        label: 'Port'|t('data-export-builder'),
+                        id: 'sftp-port',
+                        name: 'settings[delivery][sftp][port]',
+                        type: 'number',
+                        min: 1,
+                        max: 65535,
+                        size: 6,
+                        value: delivery.sftp.port,
+                        errors: template.getErrors('sftpPort'),
+                    }) }}
+                    {{ forms.textField({
+                        label: 'Folder on the server'|t('data-export-builder'),
+                        id: 'sftp-folder',
+                        name: 'settings[delivery][sftp][folder]',
+                        value: delivery.sftp.folder,
+                        placeholder: '/incoming/orders',
+                    }) }}
+                </div>
+                <div class="deb-row">
+                    {{ forms.autosuggestField({
+                        label: 'Username'|t('data-export-builder'),
+                        id: 'sftp-username',
+                        name: 'settings[delivery][sftp][username]',
+                        suggestEnvVars: true,
+                        value: delivery.sftp.username,
+                        errors: template.getErrors('sftpUsername'),
+                    }) }}
+                    {{ forms.autosuggestField({
+                        label: 'Password'|t('data-export-builder'),
+                        instructions: 'Best kept in an environment variable. With a private key, this is the password of the key.'|t('data-export-builder'),
+                        id: 'sftp-password',
+                        name: 'settings[delivery][sftp][password]',
+                        suggestEnvVars: true,
+                        value: delivery.sftp.password,
+                        errors: template.getErrors('sftpPassword'),
+                    }) }}
+                    {{ forms.autosuggestField({
+                        label: 'Private key'|t('data-export-builder'),
+                        instructions: 'The path of the key file on this server. Leave empty to log in with the password.'|t('data-export-builder'),
+                        id: 'sftp-private-key',
+                        name: 'settings[delivery][sftp][privateKey]',
+                        suggestEnvVars: true,
+                        suggestAliases: true,
+                        value: delivery.sftp.privateKey,
+                        placeholder: '@root/config/sftp-key',
+                    }) }}
+                </div>
+                {{ forms.autosuggestField({
+                    label: 'Fingerprint of the server'|t('data-export-builder'),
+                    instructions: 'Proves that it is the right server. If you do not have it, leave this empty: the first run then stops and shows it, so that you can check it.'|t('data-export-builder'),
+                    id: 'sftp-fingerprint',
+                    name: 'settings[delivery][sftp][fingerprint]',
+                    suggestEnvVars: true,
+                    value: delivery.sftp.fingerprint,
+                    placeholder: 'SHA256:…',
+                }) }}
+            {% elseif delivery.sftp.host %}
+                <h3>{{ 'SFTP server'|t('data-export-builder') }}</h3>
+                <p>{{ 'The file also goes to an SFTP server. Only an admin can change this.'|t('data-export-builder') }}</p>
+            {% endif %}
         {% else %}
-            {{ _self.proNotice('Email the file, copy it to a volume or call a webhook after every run.'|t('data-export-builder')) }}
+            {{ _self.proNotice('Email the file, copy it to a volume, put it on an SFTP server or call a webhook after every run.'|t('data-export-builder')) }}
         {% endif %}
 
         <hr>

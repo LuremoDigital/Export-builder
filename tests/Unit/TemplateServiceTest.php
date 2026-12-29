@@ -143,6 +143,7 @@ final class TemplateServiceTest extends TestCase
                 'delivery' => [
                     'webhookUrl' => 'https://example.test/hook',
                     'webhookSecret' => 'secret',
+                    'sftp' => ['host' => 'sftp.example.test', 'password' => 'secret'],
                     'remoteVolumeUid' => 'volume-uid',
                 ],
                 'schedule' => [
@@ -184,6 +185,7 @@ final class TemplateServiceTest extends TestCase
         self::assertTrue($imported->hasLineItemRows());
         self::assertFalse($imported->settings['schedule']['enabled'], 'An import never starts by itself.');
         self::assertSame('', $imported->settings['delivery']['webhookUrl']);
+        self::assertSame('', $imported->settings['delivery']['sftp']['host']);
     }
 
     public function testImportIgnoresDeliverySettings(): void

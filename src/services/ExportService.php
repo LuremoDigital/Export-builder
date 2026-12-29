@@ -41,6 +41,9 @@ final class ExportService extends Component
     /** A running export saves its progress after every batch, so this long a silence means that it was killed. */
     private const STALE_AFTER = '-1 hour';
 
+    /** How many seconds a run waits for another run of the same export. */
+    private const LOCK_TIMEOUT = 30;
+
     /**
      * Starts an export. A small one finishes right away, a large one goes to the queue.
      *
@@ -84,7 +87,15 @@ final class ExportService extends Component
         ], ExportRun::STATUS_QUEUED);
 
         if ($claimed) {
-            $this->execute($this->getRun($runId), $progressCallback);
+            $run = $this->getRun($runId);
+            try {
+                $this->execute($run, $progressCallback);
+            } finally {
+                $mutex = Craft::$app->getMutex();
+                if ($mutex->isAcquired(self::lockName($run->templateId))) {
+                    $mutex->release(self::lockName($run->templateId));
+                }
+            }
         } else {
             $this->failStaleRuns();
         }
@@ -102,10 +113,14 @@ final class ExportService extends Component
 
     /**
      * Runs the export again for the same period and columns, also if the template has changed.
+     *
+     * With only new rows, the file can hold more than the first time. A receiver may not skip it as a file it already has.
      */
     public function retryRun(ExportRun $run, int $userId): ExportRun
     {
-        return $this->runTemplate($this->templateForRun($run), $userId, true, $run->deliveryKey);
+        $template = $this->templateForRun($run);
+
+        return $this->runTemplate($template, $userId, true, $template->exportsOnlyNewRows() ? null : $run->deliveryKey);
     }
 
     /**
@@ -190,6 +205,7 @@ final class ExportService extends Component
             }
 
             $failed++;
+            $this->forgetRows((int)$run->id);
             $template = $run->triggeredByUserId === null ? Plugin::$plugin->get('templates')->getTemplateById((int)$run->templateId) : null;
             if ($template !== null) {
                 Plugin::$plugin->get('deliveries')->notifyFailure($template, $reason);
@@ -244,6 +260,11 @@ final class ExportService extends Component
             $template = $this->templateForRun($run);
             $this->assertEditionRuntimeAccess($template);
 
+            // Two runs at the same time would both find the same new rows.
+            if ($template->exportsOnlyNewRows() && !Craft::$app->getMutex()->acquire(self::lockName($run->templateId), self::LOCK_TIMEOUT)) {
+                throw new UserException(Plugin::t('Another run of this export is still busy. The new rows come with the next run.'));
+            }
+
             $filePath = ExportFileHelper::buildFilePath($template, $run);
             $written = $this->writeFile($template, $runId, $filePath, $progressCallback);
 
@@ -256,7 +277,7 @@ final class ExportService extends Component
 
             $run->rowCount = $written['rows'];
             $run->filePath = $filePath;
-            $run->fileName = basename($filePath);
+            $run->fileName = ExportFileHelper::customFileName($template, $run) ?? basename($filePath);
             $run->fileMimeType = ExportFileHelper::fileMimeType($template->format);
             $this->updateRun($runId, [
                 'rowCount' => $run->rowCount,
@@ -281,6 +302,10 @@ final class ExportService extends Component
         }
 
         $finishedAt = Db::prepareDateForDb(new \DateTime());
+        if ($result['status'] === ExportRun::STATUS_FAILED) {
+            $this->forgetRows($runId);
+        }
+        // From here on, the rows of a completed run are not new anymore.
         $this->updateRun($runId, $result + ['finishedAt' => $finishedAt]);
 
         if ($result['status'] === ExportRun::STATUS_COMPLETED) {
@@ -332,6 +357,10 @@ final class ExportService extends Component
                     }
                 }
 
+                if ($template->exportsOnlyNewRows()) {
+                    $this->rememberRows($runId, $elements);
+                }
+
                 $writer->flush();
                 $this->updateRun($runId, ['rowCount' => $rows]);
                 if ($progressCallback !== null) {
@@ -347,6 +376,26 @@ final class ExportService extends Component
         }
 
         return ['rows' => $rows, 'warning' => $this->describeBlanks($blanks, $missing ?? [])];
+    }
+
+    private static function lockName(int $templateId): string
+    {
+        return 'data-export-builder-' . $templateId;
+    }
+
+    /** They count as exported once the run is completed. */
+    private function rememberRows(int $runId, array $elements): void
+    {
+        Db::batchInsert(ExportRunRecord::ROWS_TABLE, ['elementId', 'siteId', 'runId'], array_map(
+            static fn(object $element): array => [(int)$element->id, (int)($element->siteId ?? 0), $runId],
+            $elements
+        ));
+    }
+
+    /** The rows of a failed run are still new. */
+    private function forgetRows(int $runId): void
+    {
+        Db::delete(ExportRunRecord::ROWS_TABLE, ['runId' => $runId]);
     }
 
     private function createWriter(ExportTemplate $template, string $filePath): ExportWriter

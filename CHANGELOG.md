@@ -5,10 +5,14 @@
 ### Added
 
 - One row for each product in an order: a switch on the Data tab of order exports. It is off for the exports that you already have.
+- Only new rows since the last run (Pro): a switch on the Filters tab. A row that was in an earlier successful run is left out.
+- Delivery to an SFTP server (Pro), with a password or a private key.
+- Your own file names (Pro), such as `ORD_{year}{month}{day}.csv`.
 
 ### Changed
 
 - The plugin writes XLSX files itself and no longer needs openspout.
+- The plugin needs phpseclib, for SFTP. Composer installs it.
 
 ### Fixed
 
