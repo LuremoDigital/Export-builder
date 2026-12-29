@@ -425,6 +425,7 @@ final class TemplateService extends Component
         $template->settings = [
             'queueThreshold' => max(0, (int)self::scalarString($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD)),
             'retentionDays' => ExportRetentionHelper::normalizeDays($settings['retentionDays'] ?? null),
+            'lineItemRows' => $template->elementType === 'orders' && !empty($settings['lineItemRows']),
             'csv' => [
                 'delimiter' => isset(CsvExportWriter::DELIMITERS[$csv['delimiter'] ?? '']) ? $csv['delimiter'] : 'comma',
                 'bom' => !empty($csv['bom']),

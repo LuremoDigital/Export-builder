@@ -42,6 +42,7 @@ Craft's own export button is fine for a quick list. Export Builder is for the ex
 ## Pro
 
 - **Craft Commerce** orders, products and variants
+- **One row for each product** in an order, or one row for each order
 - **An accounting export** with one row per order: totals, discounts, shipping, tax, line items and refunds
 - **Form submissions** from Formie and Wheel Form
 - **XLSX** with real numbers and dates, and **XML**
@@ -66,7 +67,7 @@ The accounting export shows the amounts that Commerce recorded. It does not calc
 ## Requirements
 
 - Craft CMS 5
-- PHP 8.4 or later for a new installation. Composer blocks the spreadsheet library's older versions, which work on PHP 8.2, because of a security advisory.
+- PHP 8.2 or later
 - A cron job on the server for schedules
 - Craft Commerce, Formie or Wheel Form, if you want to export their data
 

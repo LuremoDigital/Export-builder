@@ -49,6 +49,14 @@ final class ExportTemplate extends Model
     }
 
     /**
+     * Whether every product in an order gets its own row.
+     */
+    public function hasLineItemRows(): bool
+    {
+        return $this->elementType === 'orders' && !empty($this->settings['lineItemRows']);
+    }
+
+    /**
      * @return ExportField[]
      */
     public function getFieldsSorted(): array

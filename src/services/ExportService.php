@@ -6,6 +6,7 @@ namespace Luremo\DataExportBuilder\services;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\db\QueryAbortedException;
 use craft\elements\db\ElementQueryInterface;
 use craft\helpers\Db;
@@ -49,7 +50,7 @@ final class ExportService extends Component
     {
         if (!$forceQueue) {
             $this->assertEditionRuntimeAccess($template);
-            $forceQueue = $this->shouldQueueForCount($template, $this->countRows(Plugin::$plugin->get('queries')->build($template)));
+            $forceQueue = $this->shouldQueueForCount($template, $this->countRows(Plugin::$plugin->get('queries')->build($template), $template));
         }
 
         $run = $this->createRunRecord($template, $userId, $deliveryKey);
@@ -119,19 +120,23 @@ final class ExportService extends Component
 
         $queries = Plugin::$plugin->get('queries');
         $query = $queries->build($template);
-        $total = $this->countRows($query);
+        $total = $this->countRows($query, $template);
         $queries->eagerLoad($query, $template);
         $fields = $template->getFieldsSorted();
+        $rows = [];
+        foreach ($query->limit($limit)->all() as $element) {
+            array_push($rows, ...self::buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT));
+        }
 
         return [
             'total' => $total,
             'columns' => array_map(static fn(ExportField $field): string => $field->columnLabel, $fields),
             'rows' => array_map(
-                static fn(mixed $element): array => array_map(
+                static fn(array $row): array => array_map(
                     static fn(mixed $value): string => StringHelper::truncate((string)$value, 120, '…'),
-                    self::buildRow($element, $fields, FieldValueHelper::MODE_FLAT_TEXT)
+                    $row
                 ),
-                $query->limit($limit)->all()
+                array_slice($rows, 0, $limit)
             ),
         ];
     }
@@ -154,10 +159,9 @@ final class ExportService extends Component
 
         foreach (self::batches($query) as $elements) {
             foreach ($elements as $element) {
-                $rows[] = array_combine($labels, array_map(
-                    SpreadsheetCellHelper::sanitize(...),
-                    self::buildRow($element, $fields, FieldValueHelper::MODE_FLAT_TEXT)
-                ));
+                foreach (self::buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $values) {
+                    $rows[] = array_combine($labels, array_map(SpreadsheetCellHelper::sanitize(...), $values));
+                }
             }
         }
 
@@ -294,7 +298,7 @@ final class ExportService extends Component
     {
         $queries = Plugin::$plugin->get('queries');
         $query = $queries->build($template);
-        $total = $this->countRows($query);
+        $total = $this->countRows($query, $template);
         $this->updateRun($runId, ['totalRows' => $total, 'rowCount' => 0]);
         $queries->eagerLoad($query, $template);
 
@@ -316,13 +320,14 @@ final class ExportService extends Component
             foreach (self::batches($query) as $elements) {
                 foreach ($elements as $element) {
                     $missing ??= FieldValueHelper::missingColumns($element, $fields);
-                    $values = self::buildRow($element, $fields, $mode);
-                    $writer->writeRow($values);
-                    $rows++;
+                    foreach (self::buildRows($element, $template, $fields, $mode) as $values) {
+                        $writer->writeRow($values);
+                        $rows++;
 
-                    foreach ($requiredFields as $index => $field) {
-                        if ($values[$index] === '' || $values[$index] === null) {
-                            $blanks[$field->columnLabel] = ($blanks[$field->columnLabel] ?? 0) + 1;
+                        foreach ($requiredFields as $index => $field) {
+                            if ($values[$index] === '' || $values[$index] === null) {
+                                $blanks[$field->columnLabel] = ($blanks[$field->columnLabel] ?? 0) + 1;
+                            }
                         }
                     }
                 }
@@ -380,16 +385,35 @@ final class ExportService extends Component
     }
 
     /**
+     * One row, or a row for every product in an order. An order without products keeps one row.
+     *
      * @param ExportField[] $fields
+     * @return array<int, array<int, mixed>>
+     */
+    private static function buildRows(mixed $element, ExportTemplate $template, array $fields, string $mode): array
+    {
+        if (!$template->hasLineItemRows()) {
+            return [self::buildRow($element, $fields, $mode)];
+        }
+
+        return array_map(
+            static fn(mixed $lineItem): array => self::buildRow($element, $fields, $mode, ['lineItems' => $lineItem]),
+            array_values($element->getLineItems()) ?: [null]
+        );
+    }
+
+    /**
+     * @param ExportField[] $fields
+     * @param array{lineItems?:mixed} $lineItem the one line item that this row is about, instead of all of them
      * @return array<int, mixed>
      */
-    private static function buildRow(mixed $element, array $fields, string $mode): array
+    private static function buildRow(mixed $element, array $fields, string $mode, array $lineItem = []): array
     {
-        return array_map(static function(ExportField $field) use ($element, $mode): mixed {
+        return array_map(static function(ExportField $field) use ($element, $mode, $lineItem): mixed {
             $decimalPlaces = $field->settings['decimalPlaces'] ?? null;
 
             return FieldValueHelper::resolveFieldValue(
-                $element,
+                $lineItem !== [] && str_starts_with($field->fieldPath, 'lineItems.') ? $lineItem : $element,
                 $field->fieldPath,
                 $mode,
                 (string)($field->settings['separator'] ?? FieldValueHelper::DEFAULT_SEPARATOR),
@@ -478,9 +502,18 @@ final class ExportService extends Component
         }
     }
 
-    private function countRows(mixed $query): int
+    private function countRows(mixed $query, ExportTemplate $template): int
     {
-        return (int)(clone $query)->count();
+        $count = (int)(clone $query)->count();
+        if ($count === 0 || !$template->hasLineItemRows()) {
+            return $count;
+        }
+
+        // The left join keeps an order without products, which is one row too.
+        return (int)(new Query())
+            ->from(['orders' => (clone $query)->select(['id' => 'elements.id'])->orderBy([])])
+            ->leftJoin(['lineItems' => '{{%commerce_lineitems}}'], '[[lineItems.orderId]] = [[orders.id]]')
+            ->count();
     }
 
     private function getRun(int $runId): ExportRun

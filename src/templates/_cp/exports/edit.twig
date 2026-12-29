@@ -89,6 +89,16 @@
             </div>
         {% endif %}
 
+        {% if template.elementType == 'orders' %}
+            {{ forms.lightswitchField({
+                label: 'One row for each product in an order'|t('data-export-builder'),
+                instructions: 'An order with three products gives three rows. The totals of the order are the same on each of them, so do not add those up.'|t('data-export-builder'),
+                id: 'line-item-rows',
+                name: 'settings[lineItemRows]',
+                on: settings.lineItemRows ?? false,
+            }) }}
+        {% endif %}
+
         {{ forms.errorList(template.getErrors('fields')) }}
         <div class="deb-picker">
             <section class="deb-picker__fields" aria-labelledby="deb-fields-heading">

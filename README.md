@@ -30,7 +30,7 @@ composer require luremo/craft-data-export-builder
 php craft plugin/install data-export-builder
 ```
 
-You need Craft CMS 5. For a new installation you also need PHP 8.4 or later: Composer blocks the older openspout versions, which work on PHP 8.2, because of [a security advisory](https://github.com/openspout/openspout/security/advisories/GHSA-84qc-g7hh-cwgg).
+You need Craft CMS 5 and PHP 8.2 or later.
 
 Then give the right user groups their permissions under **Settings → Users**. See [Permissions](#permissions).
 
@@ -76,7 +76,9 @@ How values look in the file:
 | Numbers | as text | a number | a number |
 | Related elements | their titles, separated by a comma | a list | their titles, separated by a comma |
 
-Each entry is one row for each site. Text in a CSV file that a spreadsheet could read as a formula gets a `'` in front of it. XLSX files hold it as plain text.
+Each entry is one row for each site. An order is one row, with its products together in one cell. Turn on **One row for each product in an order** on the **Data** tab to give every product its own row. The columns of the order itself, such as its total, are then the same on each of those rows, so do not add those up. An order without products keeps one row.
+
+Text in a CSV file that a spreadsheet could read as a formula gets a `'` in front of it. XLSX files hold it as plain text.
 
 When the field of a column was renamed or deleted, the column stays empty and the run says so.
 

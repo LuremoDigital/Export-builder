@@ -139,6 +139,7 @@ final class TemplateServiceTest extends TestCase
             'filters' => ['completedOnly' => true],
             'settings' => [
                 'queueThreshold' => 1000,
+                'lineItemRows' => true,
                 'delivery' => [
                     'webhookUrl' => 'https://example.test/hook',
                     'webhookSecret' => 'secret',
@@ -180,6 +181,7 @@ final class TemplateServiceTest extends TestCase
         self::assertTrue($imported->filters['completedOnly']);
         self::assertSame('Order Number', $imported->fields[0]->columnLabel);
         self::assertSame(['separator' => ' | '], $imported->fields[1]->settings);
+        self::assertTrue($imported->hasLineItemRows());
         self::assertFalse($imported->settings['schedule']['enabled'], 'An import never starts by itself.');
         self::assertSame('', $imported->settings['delivery']['webhookUrl']);
     }
@@ -240,6 +242,18 @@ final class TemplateServiceTest extends TestCase
             ['field' => 'topics', 'targetIds' => [12, 15]],
             ['field' => 'missing', 'targetIds' => []],
         ], $filters['relations']);
+    }
+
+    public function testLineItemRowsAreForOrders(): void
+    {
+        $hasLineItemRows = static fn(string $elementType, array $settings): bool => (new TemplateService())
+            ->createTemplateFromRequest(compact('elementType', 'settings'))
+            ->hasLineItemRows();
+
+        self::assertTrue($hasLineItemRows('orders', ['lineItemRows' => '1']));
+        self::assertFalse($hasLineItemRows('orders', ['lineItemRows' => '']));
+        self::assertFalse($hasLineItemRows('orders', []));
+        self::assertFalse($hasLineItemRows('entries', ['lineItemRows' => '1']));
     }
 
     public function testCompletedOnlyIsForOrders(): void
