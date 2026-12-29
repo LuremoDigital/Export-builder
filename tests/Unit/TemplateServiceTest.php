@@ -251,7 +251,11 @@ final class TemplateServiceTest extends TestCase
             ->hasLineItemRows();
 
         self::assertTrue($hasLineItemRows('orders', ['lineItemRows' => '1']));
-        self::assertFalse($hasLineItemRows('orders', ['lineItemRows' => '']));
+        self::assertTrue($hasLineItemRows('orders', ['lineItemRows' => true]));
+        // An imported file can hold any of these.
+        foreach (['', false, 'false', '0'] as $off) {
+            self::assertFalse($hasLineItemRows('orders', ['lineItemRows' => $off]));
+        }
         self::assertFalse($hasLineItemRows('orders', []));
         self::assertFalse($hasLineItemRows('entries', ['lineItemRows' => '1']));
     }

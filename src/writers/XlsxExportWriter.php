@@ -155,8 +155,8 @@ final class XlsxExportWriter extends FileWriter
             // Excel counts days since 1900, and has no time zones: it gets the time as it reads.
             $days = ($value->getTimestamp() + $value->getOffset()) / 86400 + 25569;
 
-            // Its first two months are off by a day, and there is nothing before them.
-            return $days > 60
+            // Its first two months are off by a day, and there is nothing before them. 1 March 1900 is day 61.
+            return $days >= 61
                 ? $this->numberCell($days, $this->style($format ?? self::DATE_FORMAT))
                 : $this->textCell($value->format('Y-m-d H:i:s'));
         }
@@ -181,7 +181,8 @@ final class XlsxExportWriter extends FileWriter
         // Excel reads "_x0041_" as the character with that code.
         $value = preg_replace('/_(?=x[0-9a-f]{4}_)/i', '_x005F_', $value);
 
-        return sprintf(' s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is>', $style, self::escape($value));
+        // XML turns a bare carriage return into a line feed.
+        return sprintf(' s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is>', $style, str_replace("\r", '&#13;', self::escape($value)));
     }
 
     private function style(string $format): int
