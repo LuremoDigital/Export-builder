@@ -88,6 +88,34 @@ final class ExportServiceTest extends TestCase
         self::assertStringNotContainsString('secret', (string)json_encode($snapshot));
     }
 
+    public function testRowsOfAnOrderAreMadeOneAtATime(): void
+    {
+        $order = new class () {
+            public int $formatted = 0;
+
+            /** @return object[] */
+            public function getLineItems(): array
+            {
+                return array_fill(0, 500, new class ($this) {
+                    public function __construct(private readonly object $order)
+                    {
+                    }
+
+                    public function getSku(): string
+                    {
+                        return 'SKU-' . ++$this->order->formatted;
+                    }
+                });
+            }
+        };
+        $template = new ExportTemplate(['elementType' => 'orders', 'settings' => ['lineItemRows' => true]]);
+        $rows = (new \ReflectionMethod(ExportService::class, 'buildRows'))
+            ->invoke(new ExportService(), $order, $template, [new ExportField(['fieldPath' => 'lineItems.sku'])], 'flatText');
+
+        self::assertSame(['SKU-1'], $rows->current());
+        self::assertSame(1, $order->formatted, 'The preview stops after a few rows of a large order.');
+    }
+
     public function testRejectsInvalidCallerSuppliedDeliveryKeys(): void
     {
         $method = new \ReflectionMethod(ExportService::class, 'resolveDeliveryKey');

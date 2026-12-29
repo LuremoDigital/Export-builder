@@ -99,6 +99,69 @@ final class CommerceAccountingExportTest extends IntegrationTestCase
         self::assertSame(0, $count($rule('totalPrice', 'gt', '48'), $rule('totalPrice', 'lt', '50')));
     }
 
+    public function testEveryProductInAnOrderCanHaveItsOwnRow(): void
+    {
+        $template = $this->lineItemTemplate(self::PERIOD);
+        $expected = [
+            ['Order', 'Total', 'SKU', 'Qty', 'Line total'],
+            [$this->order->number, '47.19', 'RING-01', '2', '20.00'],
+            [$this->order->number, '47.19', 'CHAIN-02', '1', '20.00'],
+        ];
+        // Commerce decides the order of the line items, so only the pairs count.
+        $sorted = static function(array $rows): array {
+            sort($rows);
+
+            return $rows;
+        };
+
+        self::assertSame($sorted($expected), $sorted($this->csvRows($this->runExport($template))));
+
+        $preview = $this->plugin()->get('exports')->preview($template);
+        self::assertSame(2, $preview['total']);
+        self::assertSame($sorted(array_slice($expected, 1)), $sorted($preview['rows']));
+        self::assertCount(1, $this->plugin()->get('exports')->preview($template, 1)['rows']);
+
+        $rows = $this->plugin()->get('exports')->exportElementQuery(Order::find()->id($this->order->id), $template);
+        self::assertSame($sorted(array_slice($expected, 1)), $sorted(array_map(static fn(array $row): array => array_map(strval(...), array_values($row)), $rows)));
+    }
+
+    public function testAnOrderWithoutProductsKeepsOneRow(): void
+    {
+        $run = $this->runExport($this->lineItemTemplate([
+            'fieldConditions' => [['field' => 'number', 'operator' => 'eq', 'value' => $this->cart->number]],
+        ]));
+
+        self::assertSame(1, $run->rowCount);
+        self::assertSame([$this->cart->number, '0.00', '', '', ''], $this->csvRows($run)[1]);
+    }
+
+    public function testLineItemRowsHoldNumbersInJson(): void
+    {
+        $run = $this->runExport($this->lineItemTemplate(self::PERIOD, 'json'));
+        $rows = json_decode((string)file_get_contents((string)$run->filePath), true, 512, JSON_THROW_ON_ERROR);
+
+        self::assertEqualsCanonicalizing([1, 2], array_column($rows, 'Qty'));
+        self::assertEqualsCanonicalizing(['CHAIN-02', 'RING-01'], array_column($rows, 'SKU'));
+    }
+
+    /** @param array<string, mixed> $filters */
+    private function lineItemTemplate(array $filters, string $format = 'csv'): ExportTemplate
+    {
+        return $this->template([
+            'elementType' => 'orders',
+            'format' => $format,
+            'filters' => $filters,
+            'settings' => ['lineItemRows' => '1'],
+            'fields' => [
+                ['fieldPath' => 'number', 'columnLabel' => 'Order'],
+                ['fieldPath' => 'totalPrice', 'columnLabel' => 'Total', 'settings' => ['decimalPlaces' => '2']],
+                ['fieldPath' => 'lineItems.sku', 'columnLabel' => 'SKU'],
+                ['fieldPath' => 'lineItems.qty', 'columnLabel' => 'Qty'],
+                ['fieldPath' => 'lineItems.total', 'columnLabel' => 'Line total', 'settings' => ['decimalPlaces' => '2']],
+            ],
+        ]);
+    }
+
     /** @param array<string, mixed> $filters */
     private function accountingTemplate(array $filters): ExportTemplate
     {

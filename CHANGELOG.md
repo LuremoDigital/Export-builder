@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- One row for each product in an order: a switch on the Data tab of order exports. It is off for the exports that you already have.
+
+### Changed
+
+- The plugin writes XLSX files itself and no longer needs openspout.
+
+### Fixed
+
+- New installations work on PHP 8.2 again. Composer blocked them, because no openspout release for PHP 8.2 fixes security advisory GHSA-84qc-g7hh-cwgg.
+
 ## 2.0.1 - 2026-12-28
 
 ### Changed

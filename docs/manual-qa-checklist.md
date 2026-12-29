@@ -65,6 +65,7 @@
 - Run an export with XLSX format and confirm the file opens cleanly in Excel and LibreOffice.
 - Verify column headers, ordering, value formatting, and date normalization match the CSV output.
 - Confirm Standard edition cannot select or run XLSX.
+- Turn on “One row for each product in an order” for an order export, and confirm that the preview, the row count and the file agree.
 
 ## XML Output (Pro)
 
