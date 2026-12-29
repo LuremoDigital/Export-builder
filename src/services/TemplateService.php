@@ -235,7 +235,7 @@ final class TemplateService extends Component
             $template->addError('format', Plugin::t('This file format needs the Pro edition.'));
         }
 
-        if (array_filter($template->fields, static fn(ExportField $field): bool => $field->isCustom()) !== [] && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
+        if ($template->hasCustomColumns() && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
             $template->addError('fields', Plugin::t('Custom columns need the Pro edition.'));
         }
 

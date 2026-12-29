@@ -12,6 +12,8 @@ use Luremo\DataExportBuilder\models\ExportRun;
 use Luremo\DataExportBuilder\Plugin;
 use Luremo\DataExportBuilder\services\ExportService;
 use Luremo\DataExportBuilder\services\QueryService;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx as XlsxReader;
 use yii\base\Event;
 use yii\base\UserException;
 
@@ -95,6 +97,59 @@ final class CustomColumnsAndEventsTest extends IntegrationTestCase
         self::assertSame($preview['rows'][0], $rows[1]);
         self::assertCount(2, $rows);
         self::assertSame([$admin->username, 'WEBSHOP', '2026-12-29 10:00:00'], [$rows[1][0], $rows[1][1], $rows[1][3]]);
+    }
+
+    public function testANumberFromOtherCodeIsTextInACustomColumn(): void
+    {
+        Event::on(ExportService::class, ExportService::EVENT_DEFINE_ROW, static function(ExportRowEvent $event): void {
+            $event->values['Weight in kg'] = 1750 / 1000;
+            $event->values['ID'] = 2.5;
+        });
+        $payload = ['elementType' => 'users', 'fields' => [
+            ['fieldPath' => 'id', 'columnLabel' => 'ID'],
+            ['fieldPath' => 'custom:1', 'columnLabel' => 'Weight in kg'],
+        ]];
+
+        $json = json_decode((string)file_get_contents((string)$this->runExport($this->template(['format' => 'json'] + $payload))->filePath), true);
+        self::assertSame(['ID' => 2.5, 'Weight in kg' => '1.75'], $json[0]);
+
+        $sheet = (new XlsxReader())->load((string)$this->runExport($this->template(['format' => 'xlsx'] + $payload))->filePath)->getActiveSheet();
+        self::assertSame(DataType::TYPE_NUMERIC, $sheet->getCell('A2')->getDataType());
+        self::assertNotSame(DataType::TYPE_NUMERIC, $sheet->getCell('B2')->getDataType());
+        self::assertSame('1.75', (string)$sheet->getCell('B2')->getValue());
+    }
+
+    public function testThePreviewAndTheCountFollowALimitFromOtherCode(): void
+    {
+        $users = [];
+        try {
+            for ($number = 1; $number <= 10; $number++) {
+                $users[] = $user = new User(['username' => "limit-$number", 'email' => "limit-$number@example.test"]);
+                self::assertTrue(\Craft::$app->getElements()->saveElement($user, false));
+            }
+            $ids = array_column($users, 'id');
+            $template = $this->template(['elementType' => 'users', 'fields' => [['fieldPath' => 'username']], 'settings' => ['queueThreshold' => '2']]);
+
+            // limit, offset => rows
+            foreach ([[1, null, 1], [1, 9, 1], [2, 9, 1], [7, null, 7], [null, 4, 6], [3, 20, 0], [0, null, 0], [-1, null, 10]] as [$limit, $offset, $expected]) {
+                Event::off(QueryService::class, QueryService::EVENT_DEFINE_QUERY);
+                Event::on(QueryService::class, QueryService::EVENT_DEFINE_QUERY, static function(ExportQueryEvent $event) use ($ids, $limit, $offset): void {
+                    $event->query->id($ids)->limit($limit)->offset($offset);
+                });
+                $case = json_encode([$limit, $offset]);
+                $preview = $this->plugin()->get('exports')->preview($template);
+                self::assertSame($expected, $preview['total'], $case);
+                self::assertCount(min(5, $expected), $preview['rows'], $case);
+
+                $run = $this->plugin()->get('exports')->runTemplate($template, null);
+                self::assertSame($expected > 2 ? ExportRun::STATUS_QUEUED : ExportRun::STATUS_COMPLETED, $run->status, $case);
+                $run = $expected > 2 ? $this->plugin()->get('exports')->performRun((int)$run->id) : $run;
+                self::assertSame([$expected, $expected], [$run->rowCount, $run->totalRows], $case);
+                self::assertSame($preview['rows'], array_slice($this->csvRows($run), 1, 5), $case);
+            }
+        } finally {
+            array_map(static fn(User $user): bool => \Craft::$app->getElements()->deleteElement($user, true), $users);
+        }
     }
 
     public function testOtherCodeHearsAboutEveryRun(): void

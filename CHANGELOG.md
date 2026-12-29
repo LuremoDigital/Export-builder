@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Money fields hold their amount and currency, such as `EUR 12.34`. They were exported as `[]`.
 - Saving an export in Lite no longer clears the schedule, delivery and queue settings that were made with Pro.
 - New installations work on PHP 8.2 again. Composer blocked them, because no openspout release for PHP 8.2 fixes security advisory GHSA-84qc-g7hh-cwgg.
 

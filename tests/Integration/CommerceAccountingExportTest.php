@@ -12,9 +12,12 @@ use craft\commerce\models\Transaction;
 use craft\commerce\Plugin as Commerce;
 use craft\elements\Address;
 use craft\helpers\Db;
+use Luremo\DataExportBuilder\events\ExportQueryEvent;
 use Luremo\DataExportBuilder\helpers\TableColumnHelper;
 use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\models\ExportTemplate;
+use Luremo\DataExportBuilder\services\QueryService;
+use yii\base\Event;
 
 final class CommerceAccountingExportTest extends IntegrationTestCase
 {
@@ -163,6 +166,26 @@ final class CommerceAccountingExportTest extends IntegrationTestCase
         $lines = array_map(static fn(array $row): ?string => end($row), array_slice($this->csvRows($this->runExport($template)), 1));
 
         self::assertEqualsCanonicalizing([$this->order->number . '/CHAIN-02', $this->order->number . '/RING-01'], $lines);
+    }
+
+    public function testALimitFromOtherCodeCountsOrdersAndNotProducts(): void
+    {
+        $limit = static function(ExportQueryEvent $event): void {
+            $event->query->orderBy(['elements.id' => SORT_ASC])->limit(1);
+        };
+        Event::on(QueryService::class, QueryService::EVENT_DEFINE_QUERY, $limit);
+        try {
+            // The order has two products and is older than the cart, which has none.
+            $template = $this->lineItemTemplate(['fieldConditions' => [['field' => 'number', 'operator' => 'notEmpty', 'value' => '']]]);
+            $preview = $this->plugin()->get('exports')->preview($template);
+            $run = $this->runExport($template);
+        } finally {
+            Event::off(QueryService::class, QueryService::EVENT_DEFINE_QUERY, $limit);
+        }
+
+        self::assertSame(2, $preview['total']);
+        self::assertCount(2, $preview['rows']);
+        self::assertSame(2, $run->rowCount);
     }
 
     /** The columns of the order list, exported from that list. */

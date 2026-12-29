@@ -148,7 +148,7 @@ final class ExportService extends Component
         $queries->eagerLoad($query, $template);
         $fields = $template->getFieldsSorted();
         $rows = [];
-        foreach ($query->limit($limit)->all() as $element) {
+        foreach ($query->limit(min($limit, self::queryLimit($query) ?? $limit))->all() as $element) {
             foreach ($this->buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $row) {
                 $rows[] = $row;
                 if (count($rows) === $limit) {
@@ -398,7 +398,10 @@ final class ExportService extends Component
 
             foreach (self::batches($query) as $elements) {
                 foreach ($elements as $element) {
-                    $missing ??= FieldValueHelper::missingColumns($element, $fields);
+                    $missing ??= FieldValueHelper::missingColumns($element, $fields, array_column(
+                        Plugin::$plugin->get('fieldDiscovery')->discoverFields($template->elementType, $template->getSourceUid(), $template->filters['formId'] ?? null),
+                        'path'
+                    ));
                     foreach ($this->buildRows($element, $template, $fields, $mode) as $values) {
                         $writer->writeRow($values);
                         $rows++;
@@ -531,11 +534,16 @@ final class ExportService extends Component
         $this->trigger(self::EVENT_DEFINE_ROW, $event);
 
         // A new value can be anything, such as a date or an element. The others are ready.
-        return array_map(static function(string $label, mixed $old) use ($event, $mode): mixed {
+        return array_map(static function(string $label, mixed $old, ExportField $field) use ($event, $mode): mixed {
             $new = $event->values[$label] ?? null;
 
-            return $new === $old ? $old : FieldValueHelper::normalizeResolvedValue($new, $mode);
-        }, $labels, $row);
+            return match (true) {
+                $new === $old => $old,
+                // This is text in every format.
+                $field->isCustom() => (string)FieldValueHelper::normalizeResolvedValue($new, FieldValueHelper::MODE_FLAT_TEXT),
+                default => FieldValueHelper::normalizeResolvedValue($new, $mode),
+            };
+        }, $labels, $row, $fields);
     }
 
     /**
@@ -637,10 +645,7 @@ final class ExportService extends Component
             throw new UserException(Plugin::t('This file format needs the Pro edition.'));
         }
 
-        if (
-            !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)
-            && array_filter($template->fields, static fn(ExportField $field): bool => $field->isCustom()) !== []
-        ) {
+        if ($template->hasCustomColumns() && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
             throw new UserException(Plugin::t('Custom columns need the Pro edition.'));
         }
     }
@@ -661,16 +666,33 @@ final class ExportService extends Component
 
     private function countRows(mixed $query, ExportTemplate $template): int
     {
-        $count = (int)(clone $query)->count();
+        // Other code can set a limit or an offset. A count in SQL leaves those out.
+        $limit = self::queryLimit($query);
+        $offset = max(0, (int)$query->offset);
+        $count = max(0, (int)(clone $query)->limit(null)->offset(null)->count() - $offset);
+        $count = min($count, $limit ?? $count);
         if ($count === 0 || !$template->hasLineItemRows()) {
             return $count;
         }
 
+        $orders = (clone $query)->select(['id' => 'elements.id']);
+        if ($limit === null && $offset === 0) {
+            // Which orders are in it only depends on their order when there is a limit.
+            $orders->orderBy([]);
+        }
+
         // The left join keeps an order without products, which is one row too.
         return (int)(new Query())
-            ->from(['orders' => (clone $query)->select(['id' => 'elements.id'])->orderBy([])])
+            ->from(['orders' => $orders])
             ->leftJoin(['lineItems' => '{{%commerce_lineitems}}'], '[[lineItems.orderId]] = [[orders.id]]')
             ->count();
+    }
+
+    /** The limit that other code gave the query, if there is one. */
+    private static function queryLimit(mixed $query): ?int
+    {
+        // Yii sees anything else, such as -1, as no limit.
+        return ctype_digit((string)$query->limit) ? (int)$query->limit : null;
     }
 
     private function getRun(int $runId): ExportRun

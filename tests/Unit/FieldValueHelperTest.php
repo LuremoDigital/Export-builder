@@ -6,6 +6,7 @@ namespace Luremo\DataExportBuilder\Tests\Unit;
 
 use DateTimeImmutable;
 use Luremo\DataExportBuilder\helpers\FieldValueHelper;
+use Money\Money;
 use PHPUnit\Framework\TestCase;
 
 final class FieldValueHelperTest extends TestCase
@@ -184,6 +185,17 @@ final class FieldValueHelperTest extends TestCase
 
         self::assertSame(' | gift', FieldValueHelper::resolveFieldValue(['items' => $items], 'items.note', 'csv', ' | '));
         self::assertSame('gift', FieldValueHelper::resolveFieldValue(['items' => $items], 'items.note'));
+    }
+
+    public function testMoneyKeepsItsAmountAndCurrency(): void
+    {
+        foreach (['csv', FieldValueHelper::MODE_FLAT_TEXT, FieldValueHelper::MODE_XLSX] as $format) {
+            self::assertSame('EUR 12.34', FieldValueHelper::normalizeResolvedValue(Money::EUR(1234), $format));
+            self::assertSame('EUR 0.00', FieldValueHelper::normalizeResolvedValue(Money::EUR(0), $format));
+        }
+        // Not every currency has cents.
+        self::assertSame('JPY 1234', FieldValueHelper::normalizeResolvedValue(Money::JPY(1234)));
+        self::assertSame(['amount' => '12.34', 'currency' => 'EUR'], FieldValueHelper::normalizeResolvedValue(Money::EUR(1234), 'json'));
     }
 
     public function testDatesFollowTheChosenFormat(): void

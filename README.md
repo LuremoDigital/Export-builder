@@ -80,6 +80,7 @@ How values look in the file:
 | --- | --- | --- | --- |
 | Dates | `2026-12-28 09:30:00`, or the format you choose | the same | a real date, shown in the format you choose |
 | Numbers | as text | a number | a number |
+| Money fields | `EUR 12.34` | `{"amount": "12.34", "currency": "EUR"}` | `EUR 12.34`, as text |
 | Related elements | their titles, separated by a comma | a list | their titles, separated by a comma |
 
 Each entry is one row for each site. An order is one row, with its products together in one cell. Turn on **One row for each product in an order** on the **Data** tab to give every product its own row. The columns of the order itself, such as its total, are then the same on each of those rows, so do not add those up. An order without products keeps one row.
@@ -189,11 +190,11 @@ These work in every edition. Put the code in a module or plugin of your site.
 
 | Event | When | What you can do |
 | --- | --- | --- |
-| `QueryService::EVENT_DEFINE_QUERY` | The rows are selected, also for the preview and the number of rows | Change `$event->query` |
+| `QueryService::EVENT_DEFINE_QUERY` | The rows are selected, also for the preview and the number of rows | Change `$event->query`, also with a limit |
 | `ExportService::EVENT_DEFINE_ROW` | A row is made, also for the preview | Change `$event->values`, with the column names as keys |
 | `ExportService::EVENT_AFTER_RUN` | A run is completed or has failed | Read `$event->run`, for example its `status` and `filePath` |
 
-This fills a column called “Weight in kg” in one export of variants. Add it as a custom column without a text first. An event cannot add a column itself.
+This fills a column called “Weight in kg” in one export of variants. Add it as a custom column without a text first. An event cannot add a column itself. What you put in a custom column becomes text, also in JSON and XLSX.
 
 ```php
 use Luremo\DataExportBuilder\events\ExportRowEvent;

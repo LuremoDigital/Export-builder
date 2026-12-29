@@ -11,6 +11,7 @@ use craft\events\DefineAttributeHtmlEvent;
 use craft\events\RegisterElementTableAttributesEvent;
 use craft\fieldlayoutelements\CustomField;
 use craft\fieldlayoutelements\entries\EntryTitleField;
+use craft\fields\Money;
 use craft\fields\Number;
 use craft\fields\PlainText;
 use craft\fields\Users;
@@ -112,6 +113,47 @@ final class TableColumnsTest extends IntegrationTestCase
         self::assertSame(['One', 'first text', 'first text', 10.5, 'Mila Jansen, Tom Becker', 'Deb First'], array_slice(array_values($rows[0]), 0, 6));
         self::assertSame(['Two', 'second text', 'second text', '', '', 'Deb Second'], array_slice(array_values($rows[1]), 0, 6));
         self::assertStringEndsWith('deb-table/one', $rows[0]['Link']);
+    }
+
+    public function testAMoneyFieldHoldsItsAmountAndCurrency(): void
+    {
+        $price = $this->field(Money::class, 'debMoney', ['currency' => 'EUR']);
+        $type = $this->entryType('debPriced', [[$price, null]]);
+        $section = $this->section([$type]);
+        foreach (['One' => \Money\Money::EUR(1234), 'Two' => \Money\Money::EUR(0), 'Three' => null] as $title => $value) {
+            $this->entry($section, $type, $title, ['debMoney' => $value]);
+        }
+
+        $source = "section:$section->uid";
+        $attributes = Craft::$app->getElementSources()->getSourceTableAttributes(Entry::class, $source);
+        $key = (string)array_search('debMoney', array_map(strval(...), array_combine(array_keys($attributes), array_column($attributes, 'label'))), true);
+        $rows = $this->rows(Entry::class, $source, [$key], Entry::find()->sectionId($section->id)->orderBy(['elements.id' => SORT_ASC]));
+
+        self::assertSame(['One' => 'EUR 12.34', 'Two' => 'EUR 0.00', 'Three' => ''], array_column($rows, 'debMoney', 'Entry'));
+    }
+
+    public function testAMistakeAfterTheFirstPartOfAFieldIsReported(): void
+    {
+        $type = $this->entryType('debPlain', []);
+        $section = $this->section([$type]);
+        $this->entry($section, $type, 'One', []);
+        $warning = fn(string $text): ?string => $this->runExport($this->template([
+            'elementType' => 'entries',
+            'filters' => ['sourceUid' => $section->uid],
+            'fields' => [['fieldPath' => 'custom:1', 'columnLabel' => 'Contact', 'settings' => ['template' => $text]]],
+        ]))->errorMessage;
+
+        self::assertStringContainsString('“Contact” is not complete', (string)$warning('Mail {author.emali}'));
+        self::assertNull($warning('Mail {author.email}'));
+        // The editor does not offer this one, but it works.
+        self::assertNull($warning('{author.username}'));
+
+        $entry = Entry::find()->sectionId($section->id)->one();
+        $entry->setAuthorIds([]);
+        self::assertTrue(Craft::$app->getElements()->saveElement($entry, false));
+        self::assertNull(Entry::find()->sectionId($section->id)->one()->getAuthor());
+        self::assertNull($warning('Mail {author.email}'));
+        self::assertNotNull($warning('Mail {author.emali}'));
     }
 
     /** Every column that Craft and Commerce offer has to work. */
