@@ -455,10 +455,10 @@ final class TemplateService extends Component
         $template->settings = [
             'queueThreshold' => max(0, (int)self::scalarString($settings['queueThreshold'] ?? ExportService::DEFAULT_QUEUE_THRESHOLD)),
             'retentionDays' => ExportRetentionHelper::normalizeDays($settings['retentionDays'] ?? null),
-            'lineItemRows' => $template->elementType === 'orders' && !empty($settings['lineItemRows']),
+            'lineItemRows' => $template->elementType === 'orders' && filter_var(self::scalarString($settings['lineItemRows'] ?? ''), FILTER_VALIDATE_BOOLEAN),
             'csv' => [
                 'delimiter' => isset(CsvExportWriter::DELIMITERS[$csv['delimiter'] ?? '']) ? $csv['delimiter'] : 'comma',
-                'bom' => !empty($csv['bom']),
+                'bom' => filter_var(self::scalarString($csv['bom'] ?? ''), FILTER_VALIDATE_BOOLEAN),
             ],
             'schedule' => array_merge((new ScheduleService())->normalizeSettings(['schedule' => $schedule]), [
                 'weekdays' => array_values(array_intersect(ScheduleService::WEEKDAYS, is_array($schedule['weekdays'] ?? null) ? $schedule['weekdays'] : [])),
