@@ -42,6 +42,18 @@
 - Confirm users without `runDataExports` cannot trigger runs.
 - Confirm users without `downloadDataExports` cannot download completed files.
 
+## Element Lists
+
+- Show other columns in an entry list with “View”, choose “Export Builder: the columns you see now”, and confirm that the file has the same columns in the same order. Do this for Lite too.
+- Select a few entries, and confirm that only those are in the file.
+- Confirm users without `runDataExports` and `downloadDataExports` do not see the choice.
+
+## Custom Columns (Pro)
+
+- Add a custom column with a fixed text and a field, and confirm that the preview and the file agree.
+- Type a field that does not exist, and confirm that the editor and the run both say so.
+- Confirm that the button is not there in Lite.
+
 ## Commerce
 
 - Install Craft Commerce.

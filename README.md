@@ -55,10 +55,13 @@ Then give the right user groups their permissions under **Settings → Users**. 
 | CSV and JSON | ✓ | ✓ |
 | Filters, preview, history and automatic cleanup | ✓ | ✓ |
 | Copy an export to another site | ✓ | ✓ |
+| Export the columns you see in an element list | ✓ | ✓ |
+| Events for developers | ✓ | ✓ |
 | [Craft Commerce](https://plugins.craftcms.com/commerce) orders, products and variants | | ✓ |
 | [Formie](https://plugins.craftcms.com/formie) and [Wheel Form](https://plugins.craftcms.com/wheelform) submissions | | ✓ |
 | XLSX and XML | | ✓ |
 | Schedules | | ✓ |
+| Custom columns | | ✓ |
 | Only new rows since the last run | | ✓ |
 | Delivery by email, webhook, volume or SFTP, with your own file names | | ✓ |
 | Choose when an export goes to the queue | | ✓ |
@@ -77,6 +80,7 @@ How values look in the file:
 | --- | --- | --- | --- |
 | Dates | `2026-12-28 09:30:00`, or the format you choose | the same | a real date, shown in the format you choose |
 | Numbers | as text | a number | a number |
+| Money fields | `EUR 12.34` | `{"amount": "12.34", "currency": "EUR"}` | `EUR 12.34`, as text |
 | Related elements | their titles, separated by a comma | a list | their titles, separated by a comma |
 
 Each entry is one row for each site. An order is one row, with its products together in one cell. Turn on **One row for each product in an order** on the **Data** tab to give every product its own row. The columns of the order itself, such as its total, are then the same on each of those rows, so do not add those up. An order without products keeps one row.
@@ -84,6 +88,19 @@ Each entry is one row for each site. An order is one row, with its products toge
 Text in a CSV file that a spreadsheet could read as a formula gets a `'` in front of it. XLSX files hold it as plain text.
 
 When the field of a column was renamed or deleted, the column stays empty and the run says so.
+
+### Custom columns (Pro)
+
+Choose **Add a custom column** on the **Data** tab for a column that is not one field:
+
+| Text | In the file |
+| --- | --- |
+| `webshop` | the same text in every row |
+| `{author.fullName} <{author.email}>` | `Mila Jansen <mila@example.com>` |
+| `WEB-{id}` | `WEB-147` |
+| nothing | an empty column, for a system that expects one |
+
+**Add a field…** puts a field in the text for you. The date format, decimals and separator of the column count for every field in it. A custom column is always text, also in JSON and XLSX. For calculations or conditions, use [an event](#events-for-developers).
 
 ## Only new rows (Pro)
 
@@ -159,11 +176,41 @@ An export of up to 1,000 rows is made right away. A larger one goes to Craft's q
 
 ## Export from an element list
 
+Choose **Export Builder: the columns you see now** in the **Export** menu of a list to get the columns that the list shows at that moment, in the same order. Change them with **View** first, if you like. You do not have to set up an export for this. The file holds complete values: every related element where the list shows “+2”, and full dates and numbers.
+
 Saved exports also appear in the **Export** menu of Craft's own element lists. That way you export exactly the elements you filtered or selected there, with the columns of the saved export.
 
 ## Move an export to another site
 
 Choose **Export settings** in the menu of an export, and **Import settings** in the other site. The schedule arrives switched off, and delivery addresses and secrets are left out.
+
+## Events for developers
+
+These work in every edition. Put the code in a module or plugin of your site.
+
+| Event | When | What you can do |
+| --- | --- | --- |
+| `QueryService::EVENT_DEFINE_QUERY` | The rows are selected, also for the preview and the number of rows | Change `$event->query`, also with a limit |
+| `ExportService::EVENT_DEFINE_ROW` | A row is made, also for the preview | Change `$event->values`, with the column names as keys |
+| `ExportService::EVENT_AFTER_RUN` | A run is completed or has failed | Read `$event->run`, for example its `status` and `filePath` |
+
+This fills a column called “Weight in kg” in one export of variants. Add it as a custom column without a text first. An event cannot add a column itself. What you put in a custom column becomes text, also in JSON and XLSX.
+
+```php
+use Luremo\DataExportBuilder\events\ExportRowEvent;
+use Luremo\DataExportBuilder\services\ExportService;
+use yii\base\Event;
+
+Event::on(ExportService::class, ExportService::EVENT_DEFINE_ROW, function(ExportRowEvent $event) {
+    if ($event->template->handle === 'warehouse') {
+        $event->values['Weight in kg'] = $event->element->weight / 1000;
+    }
+});
+```
+
+- `$event->template` is the export, and `$event->element` is the element of the row. With one row for each product in an order, `$event->lineItem` is that product.
+- In the **Export** menu of an element list, Craft selects the rows. There, only the row event counts, and only for saved exports.
+- An error in the first two events stops the export. An error in `EVENT_AFTER_RUN` is only logged.
 
 ## Permissions
 

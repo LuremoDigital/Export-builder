@@ -14,6 +14,7 @@ use craft\events\RegisterUrlRulesEvent;
 use craft\services\Gc;
 use craft\services\UserPermissions;
 use Luremo\DataExportBuilder\elements\exporters\SavedTemplateExporter;
+use Luremo\DataExportBuilder\elements\exporters\VisibleColumnsExporter;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\services\DownloadService;
 use Luremo\DataExportBuilder\services\DeliveryService;
@@ -164,6 +165,7 @@ final class Plugin extends BasePlugin
                         return;
                     }
 
+                    $event->exporters[] = VisibleColumnsExporter::class;
                     foreach ($this->get('templates')->getTemplatesForElementType($handle) as $template) {
                         $event->exporters[] = SavedTemplateExporter::classForTemplate($template);
                     }

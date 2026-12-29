@@ -7,8 +7,10 @@ namespace Luremo\DataExportBuilder\helpers;
 use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\elements\db\ElementQueryInterface;
+use craft\helpers\MoneyHelper;
 use DateTimeInterface;
 use Luremo\DataExportBuilder\models\ExportField;
+use Money\Money;
 use Stringable;
 use Traversable;
 use verbb\formie\base\FieldValueInterface as FormieFieldValueInterface;
@@ -75,21 +77,29 @@ final class FieldValueHelper
      * Finds the columns whose field was renamed or deleted. They would be empty without a reason.
      *
      * @param ExportField[] $fields
-     * @return string[] column labels
+     * @param string[] $knownPaths the fields that the editor offers for this export
+     * @return ExportField[]
      */
-    public static function missingColumns(mixed $element, array $fields): array
+    public static function missingColumns(mixed $element, array $fields, array $knownPaths): array
     {
         if (!$element instanceof Element) {
             return [];
         }
 
-        $missing = array_filter($fields, static function(ExportField $field) use ($element): bool {
-            $name = explode('.', $field->fieldPath)[0];
+        return array_values(array_filter($fields, static function(ExportField $field) use ($element, $knownPaths): bool {
+            foreach ($field->getSourcePaths() as $path) {
+                $name = explode('.', $path)[0];
+                if (!$element->canGetProperty($name) && !$element->hasMethod($name)) {
+                    return true;
+                }
+                // "author.email" can be empty for a good reason. A path that the editor does not know can still have a value.
+                if ($name !== $path && !in_array($path, $knownPaths, true) && self::resolveFieldValue($element, $path) === '') {
+                    return true;
+                }
+            }
 
-            return !$element->canGetProperty($name) && !$element->hasMethod($name);
-        });
-
-        return array_values(array_map(static fn(ExportField $field): string => $field->columnLabel, $missing));
+            return false;
+        }));
     }
 
     public static function normalizeResolvedValue(
@@ -125,6 +135,12 @@ final class FieldValueHelper
 
         if ($value === null) {
             return $structuredValues ? null : '';
+        }
+
+        if ($value instanceof Money) {
+            $money = ['amount' => (string)MoneyHelper::toDecimal($value), 'currency' => $value->getCurrency()->getCode()];
+
+            return $structuredValues ? $money : $money['currency'] . ' ' . $money['amount'];
         }
 
         if ($value instanceof ElementInterface) {

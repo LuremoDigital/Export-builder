@@ -235,6 +235,10 @@ final class TemplateService extends Component
             $template->addError('format', Plugin::t('This file format needs the Pro edition.'));
         }
 
+        if ($template->hasCustomColumns() && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
+            $template->addError('fields', Plugin::t('Custom columns need the Pro edition.'));
+        }
+
         $settings = $template->settings;
         // What was set up with Pro may stay in the export. Lite does not use it.
         $isChanged = static fn(string $key): bool => ($settings[$key] ?? null) != ($saved?->settings[$key] ?? null);
@@ -582,15 +586,20 @@ final class TemplateService extends Component
             }
 
             $pathSegments = explode('.', $fieldPath);
-            $defaultColumnLabel = (string)(end($pathSegments) ?: $fieldPath);
             $columnLabel = self::scalarString($field['columnLabel'] ?? '');
 
-            $models[] = new ExportField([
+            $model = new ExportField([
                 'fieldPath' => $fieldPath,
-                'columnLabel' => $columnLabel !== '' ? $columnLabel : $defaultColumnLabel,
+                'columnLabel' => $columnLabel !== '' ? $columnLabel : (string)(end($pathSegments) ?: $fieldPath),
                 'sortOrder' => (int)($field['sortOrder'] ?? ($index + 1)),
                 'settings' => $this->normalizeFieldSettings($field['settings'] ?? null),
             ]);
+            if ($model->isCustom()) {
+                $model->settings['template'] = self::scalarString($field['settings']['template'] ?? '');
+                $model->columnLabel = $columnLabel !== '' ? $columnLabel : Plugin::t('Custom column');
+            }
+
+            $models[] = $model;
         }
 
         usort($models, static fn(ExportField $a, ExportField $b): int => $a->sortOrder <=> $b->sortOrder);

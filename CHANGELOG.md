@@ -4,6 +4,9 @@
 
 ### Added
 
+- Export the columns you see now: a new choice in the Export menu of Craft's own element lists. It is there in every edition.
+- Custom columns (Pro): a fixed text, or fields put together, such as `WEB-{id}`.
+- Events for developers, to change which rows an export has, to change the values in a row, and to do something after a run.
 - One row for each product in an order: a switch on the Data tab of order exports. It is off for the exports that you already have.
 - Only new rows since the last run (Pro): a switch on the Filters tab. A row that was in an earlier successful run is left out.
 - Delivery to an SFTP server (Pro), with a password or a private key.
@@ -16,6 +19,7 @@
 
 ### Fixed
 
+- Money fields hold their amount and currency, such as `EUR 12.34`. They were exported as `[]`.
 - Saving an export in Lite no longer clears the schedule, delivery and queue settings that were made with Pro.
 - New installations work on PHP 8.2 again. Composer blocked them, because no openspout release for PHP 8.2 fixes security advisory GHSA-84qc-g7hh-cwgg.
 

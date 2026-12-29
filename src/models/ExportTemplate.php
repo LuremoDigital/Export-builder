@@ -64,6 +64,11 @@ final class ExportTemplate extends Model
         return !empty($this->filters['onlyNewRows']);
     }
 
+    public function hasCustomColumns(): bool
+    {
+        return array_filter($this->fields, static fn(ExportField $field): bool => $field->isCustom()) !== [];
+    }
+
     /**
      * @return ExportField[]
      */

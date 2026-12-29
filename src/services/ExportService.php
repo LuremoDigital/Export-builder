@@ -11,6 +11,8 @@ use craft\db\QueryAbortedException;
 use craft\elements\db\ElementQueryInterface;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use Luremo\DataExportBuilder\events\ExportRowEvent;
+use Luremo\DataExportBuilder\events\ExportRunEvent;
 use Luremo\DataExportBuilder\helpers\CapabilityHelper;
 use Luremo\DataExportBuilder\helpers\DateFilterHelper;
 use Luremo\DataExportBuilder\helpers\ExportFileHelper;
@@ -18,6 +20,7 @@ use Luremo\DataExportBuilder\helpers\ExportFormatHelper;
 use Luremo\DataExportBuilder\helpers\ExportRetentionHelper;
 use Luremo\DataExportBuilder\helpers\FieldValueHelper;
 use Luremo\DataExportBuilder\helpers\SpreadsheetCellHelper;
+use Luremo\DataExportBuilder\helpers\TableColumnHelper;
 use Luremo\DataExportBuilder\jobs\RunExportJob;
 use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\models\ExportRun;
@@ -35,6 +38,12 @@ use yii\base\UserException;
 
 final class ExportService extends Component
 {
+    /** Lets other code change the values of a row, in the preview and in the file. */
+    public const EVENT_DEFINE_ROW = 'defineRow';
+
+    /** Tells other code that a run has finished or failed. A failed run has a different status. */
+    public const EVENT_AFTER_RUN = 'afterRun';
+
     public const DEFAULT_QUEUE_THRESHOLD = 1000;
     private const BATCH_SIZE = 200;
 
@@ -139,8 +148,8 @@ final class ExportService extends Component
         $queries->eagerLoad($query, $template);
         $fields = $template->getFieldsSorted();
         $rows = [];
-        foreach ($query->limit($limit)->all() as $element) {
-            foreach (self::buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $row) {
+        foreach ($query->limit(min($limit, self::queryLimit($query) ?? $limit))->all() as $element) {
+            foreach ($this->buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $row) {
                 $rows[] = $row;
                 if (count($rows) === $limit) {
                     break 2;
@@ -179,9 +188,33 @@ final class ExportService extends Component
 
         foreach (self::batches($query) as $elements) {
             foreach ($elements as $element) {
-                foreach (self::buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $values) {
+                foreach ($this->buildRows($element, $template, $fields, FieldValueHelper::MODE_FLAT_TEXT) as $values) {
                     $rows[] = array_combine($labels, array_map(SpreadsheetCellHelper::sanitize(...), $values));
                 }
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The rows for Craft's own export button, with the columns of the element list itself.
+     *
+     * @param ExportField[] $columns from TableColumnHelper
+     * @return array<int, array<string, mixed>>
+     */
+    public function exportTableColumns(ElementQueryInterface $query, array $columns): array
+    {
+        TableColumnHelper::prepareQuery($query, $columns);
+        $labels = self::uniqueLabels($columns);
+        $rows = [];
+
+        foreach (self::batches($query) as $elements) {
+            foreach ($elements as $element) {
+                $rows[] = array_combine($labels, array_map(
+                    static fn(ExportField $column): mixed => SpreadsheetCellHelper::sanitize(TableColumnHelper::value($element, $column->fieldPath)),
+                    $columns
+                ));
             }
         }
 
@@ -215,6 +248,7 @@ final class ExportService extends Component
             if ($template !== null) {
                 Plugin::$plugin->get('deliveries')->notifyFailure($template, $reason);
             }
+            $this->afterRun((int)$run->id);
         }
 
         return $failed;
@@ -318,6 +352,21 @@ final class ExportService extends Component
         } elseif ($template !== null && $run->triggeredByUserId === null) {
             Plugin::$plugin->get('deliveries')->notifyFailure($template, $result['errorMessage']);
         }
+        $this->afterRun($runId);
+    }
+
+    private function afterRun(int $runId): void
+    {
+        if (!$this->hasEventHandlers(self::EVENT_AFTER_RUN)) {
+            return;
+        }
+
+        try {
+            $this->trigger(self::EVENT_AFTER_RUN, new ExportRunEvent(['run' => $this->getRun($runId)]));
+        } catch (\Throwable $exception) {
+            // The run itself is done, and its result is saved.
+            Craft::error($exception, 'data-export-builder');
+        }
     }
 
     /**
@@ -349,8 +398,11 @@ final class ExportService extends Component
 
             foreach (self::batches($query) as $elements) {
                 foreach ($elements as $element) {
-                    $missing ??= FieldValueHelper::missingColumns($element, $fields);
-                    foreach (self::buildRows($element, $template, $fields, $mode) as $values) {
+                    $missing ??= FieldValueHelper::missingColumns($element, $fields, array_column(
+                        Plugin::$plugin->get('fieldDiscovery')->discoverFields($template->elementType, $template->getSourceUid(), $template->filters['formId'] ?? null),
+                        'path'
+                    ));
+                    foreach ($this->buildRows($element, $template, $fields, $mode) as $values) {
                         $writer->writeRow($values);
                         $rows++;
 
@@ -421,7 +473,10 @@ final class ExportService extends Component
             ExportFormatHelper::FORMAT_XML => new XmlExportWriter(
                 $filePath,
                 StringHelper::toCamelCase($template->elementType),
-                array_map(static fn(ExportField $field): string => $field->fieldPath, $fields)
+                self::uniqueNames(array_map(
+                    static fn(ExportField $field): string => $field->isCustom() ? StringHelper::toCamelCase($field->columnLabel) : $field->fieldPath,
+                    $fields
+                ))
             ),
             default => throw new Exception(sprintf('Unsupported export format "%s".', $template->format)),
         };
@@ -444,17 +499,51 @@ final class ExportService extends Component
      * @param ExportField[] $fields
      * @return \Generator<int, array<int, mixed>>
      */
-    private static function buildRows(mixed $element, ExportTemplate $template, array $fields, string $mode): \Generator
+    private function buildRows(mixed $element, ExportTemplate $template, array $fields, string $mode): \Generator
     {
         if (!$template->hasLineItemRows()) {
-            yield self::buildRow($element, $fields, $mode);
+            yield $this->defineRow(self::buildRow($element, $fields, $mode), $element, $template, $fields, $mode);
 
             return;
         }
 
         foreach ($element->getLineItems() ?: [null] as $lineItem) {
-            yield self::buildRow($element, $fields, $mode, ['lineItems' => $lineItem]);
+            $row = self::buildRow($element, $fields, $mode, ['lineItems' => $lineItem]);
+            yield $this->defineRow($row, $element, $template, $fields, $mode, $lineItem);
         }
+    }
+
+    /**
+     * @param array<int, mixed> $row
+     * @param ExportField[] $fields
+     * @return array<int, mixed>
+     */
+    private function defineRow(array $row, mixed $element, ExportTemplate $template, array $fields, string $mode, mixed $lineItem = null): array
+    {
+        if (!$this->hasEventHandlers(self::EVENT_DEFINE_ROW)) {
+            return $row;
+        }
+
+        $labels = self::uniqueLabels($fields);
+        $event = new ExportRowEvent([
+            'template' => $template,
+            'element' => $element,
+            'lineItem' => $lineItem,
+            'values' => array_combine($labels, $row),
+        ]);
+        $this->trigger(self::EVENT_DEFINE_ROW, $event);
+
+        // A new value can be anything, such as a date or an element. The others are ready.
+        return array_map(static function(string $label, mixed $old, ExportField $field) use ($event, $mode): mixed {
+            $new = $event->values[$label] ?? null;
+
+            return match (true) {
+                $new === $old => $old,
+                // This is text in every format.
+                $field->isCustom() => (string)FieldValueHelper::normalizeResolvedValue($new, FieldValueHelper::MODE_FLAT_TEXT),
+                default => FieldValueHelper::normalizeResolvedValue($new, $mode),
+            };
+        }, $labels, $row, $fields);
     }
 
     /**
@@ -466,15 +555,18 @@ final class ExportService extends Component
     {
         return array_map(static function(ExportField $field) use ($element, $mode, $lineItem): mixed {
             $decimalPlaces = $field->settings['decimalPlaces'] ?? null;
-
-            return FieldValueHelper::resolveFieldValue(
-                $lineItem !== [] && str_starts_with($field->fieldPath, 'lineItems.') ? $lineItem : $element,
-                $field->fieldPath,
+            $value = static fn(string $path, string $mode): mixed => FieldValueHelper::resolveFieldValue(
+                $lineItem !== [] && str_starts_with($path, 'lineItems.') ? $lineItem : $element,
+                $path,
                 $mode,
                 (string)($field->settings['separator'] ?? FieldValueHelper::DEFAULT_SEPARATOR),
                 is_int($decimalPlaces) ? $decimalPlaces : null,
                 (string)($field->settings['dateFormat'] ?? FieldValueHelper::DATE_FORMAT)
             );
+
+            return $field->isCustom()
+                ? $field->renderCustom(static fn(string $path): string => (string)$value($path, FieldValueHelper::MODE_FLAT_TEXT))
+                : $value($field->fieldPath, $mode);
         }, $fields);
     }
 
@@ -486,22 +578,31 @@ final class ExportService extends Component
      */
     private static function uniqueLabels(array $fields): array
     {
-        $labels = [];
-        foreach ($fields as $field) {
-            $label = $field->columnLabel;
-            for ($number = 2; in_array($label, $labels, true); $number++) {
-                $label = sprintf('%s %d', $field->columnLabel, $number);
+        return self::uniqueNames(array_map(static fn(ExportField $field): string => $field->columnLabel, $fields));
+    }
+
+    /**
+     * @param string[] $names
+     * @return string[]
+     */
+    private static function uniqueNames(array $names): array
+    {
+        $unique = [];
+        foreach ($names as $name) {
+            $candidate = $name;
+            for ($number = 2; in_array($candidate, $unique, true); $number++) {
+                $candidate = sprintf('%s %d', $name, $number);
             }
 
-            $labels[] = $label;
+            $unique[] = $candidate;
         }
 
-        return $labels;
+        return $unique;
     }
 
     /**
      * @param array<string, int> $blanks column label => number of blank cells
-     * @param string[] $missing labels of columns whose field is gone
+     * @param ExportField[] $missing columns with a field that is gone
      */
     private function describeBlanks(array $blanks, array $missing): ?string
     {
@@ -513,8 +614,10 @@ final class ExportService extends Component
             array_map(strval(...), array_keys($blanks)),
             $blanks
         );
-        foreach ($missing as $label) {
-            $parts[] = Plugin::t('“{column}” is empty, because its field no longer exists.', ['column' => $label]);
+        foreach ($missing as $field) {
+            $parts[] = Plugin::t($field->isCustom()
+                ? '“{column}” is not complete, because a field in it does not exist.'
+                : '“{column}” is empty, because its field no longer exists.', ['column' => $field->columnLabel]);
         }
 
         return $parts !== [] ? implode(' ', $parts) : null;
@@ -541,6 +644,10 @@ final class ExportService extends Component
         if (!CapabilityHelper::supportsFormat($template->format)) {
             throw new UserException(Plugin::t('This file format needs the Pro edition.'));
         }
+
+        if ($template->hasCustomColumns() && !CapabilityHelper::hasFeature(CapabilityHelper::FEATURE_CUSTOM_COLUMNS)) {
+            throw new UserException(Plugin::t('Custom columns need the Pro edition.'));
+        }
     }
 
     /**
@@ -559,16 +666,33 @@ final class ExportService extends Component
 
     private function countRows(mixed $query, ExportTemplate $template): int
     {
-        $count = (int)(clone $query)->count();
+        // Other code can set a limit or an offset. A count in SQL leaves those out.
+        $limit = self::queryLimit($query);
+        $offset = max(0, (int)$query->offset);
+        $count = max(0, (int)(clone $query)->limit(null)->offset(null)->count() - $offset);
+        $count = min($count, $limit ?? $count);
         if ($count === 0 || !$template->hasLineItemRows()) {
             return $count;
         }
 
+        $orders = (clone $query)->select(['id' => 'elements.id']);
+        if ($limit === null && $offset === 0) {
+            // Which orders are in it only depends on their order when there is a limit.
+            $orders->orderBy([]);
+        }
+
         // The left join keeps an order without products, which is one row too.
         return (int)(new Query())
-            ->from(['orders' => (clone $query)->select(['id' => 'elements.id'])->orderBy([])])
+            ->from(['orders' => $orders])
             ->leftJoin(['lineItems' => '{{%commerce_lineitems}}'], '[[lineItems.orderId]] = [[orders.id]]')
             ->count();
+    }
+
+    /** The limit that other code gave the query, if there is one. */
+    private static function queryLimit(mixed $query): ?int
+    {
+        // Yii sees anything else, such as -1, as no limit.
+        return ctype_digit((string)$query->limit) ? (int)$query->limit : null;
     }
 
     private function getRun(int $runId): ExportRun

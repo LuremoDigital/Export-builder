@@ -147,6 +147,8 @@
       // Enter would save the whole form.
       this.find('search').addEventListener('keydown', (event) => event.key === 'Enter' && event.preventDefault());
       this.find('add-condition').addEventListener('click', () => this.addCondition({}, true));
+      // Only there in Pro.
+      this.find('add-custom')?.addEventListener('click', () => this.addCustomColumn());
       this.find('add-relation').addEventListener('click', () => this.addRelation({ targets: [] }, true));
       form.addEventListener('input', (event) => this.changed(event));
       form.addEventListener('change', (event) => {
@@ -289,6 +291,7 @@
         const { data } = await Craft.sendActionRequest('POST', 'data-export-builder/templates/fields', { data: this.formData() });
         this.payload = data;
         this.renderFields();
+        this.form.querySelectorAll('[data-deb-custom-field]').forEach((select) => this.fillCustomFields(select));
         this.columnsChanged();
         this.updateSections();
         this.redrawRules();
@@ -327,6 +330,7 @@
           },
         },
       });
+      const custom = this.isCustom(column.path);
       const item = el(
         'li',
         { class: 'deb-column', 'data-path': column.path },
@@ -334,7 +338,7 @@
           'div',
           { class: 'deb-column__line' },
           el('button', { type: 'button', class: 'move icon', on: { keydown: (event) => this.moveByKey(event, item) } }),
-          el('div', { class: 'deb-column__label' }, label, el('code', { class: 'light smalltext' }, column.path)),
+          el('div', { class: 'deb-column__label' }, label, custom ? el('span', { class: 'light smalltext' }, t('Custom column')) : el('code', { class: 'light smalltext' }, column.path)),
           settingsButton,
           el('button', {
             type: 'button',
@@ -349,6 +353,7 @@
             },
           })
         ),
+        custom ? this.customText(column, name('settings')) : null,
         el('p', { class: 'warning deb-column__missing', hidden: true }, t('Not available for this choice of data. The column stays empty.')),
         options,
         el('input', { type: 'hidden', name: name('fieldPath'), value: column.path }),
@@ -361,8 +366,71 @@
       this.sorter.addItems($(item));
     }
 
+    isCustom(path) {
+      return path.startsWith('custom:');
+    }
+
+    addCustomColumn() {
+      const numbers = this.columns().map((column) => (this.isCustom(column.dataset.path) ? Number(column.dataset.path.slice('custom:'.length)) || 0 : 0));
+      this.addColumn({ path: `custom:${Math.max(0, ...numbers) + 1}`, label: t('Custom column'), settings: {} });
+      this.columnsChanged();
+      const label = this.find('columns').lastElementChild.querySelector('.deb-column__label input');
+      label.focus();
+      label.select();
+    }
+
+    /** The text of a custom column, and a list that puts a field in it. */
+    customText(column, name) {
+      const input = el('input', {
+        type: 'text',
+        class: 'text fullwidth',
+        name: `${name}[template]`,
+        value: column.settings?.template ?? '',
+        autocomplete: 'off',
+        'data-deb-custom-text': true,
+        on: { input: () => this.checkCustomText(input.closest('.deb-column')) },
+      });
+      // Without a name, so that it is not part of the form.
+      const fields = el('select', {
+        'data-deb-custom-field': true,
+        on: {
+          change: () => {
+            input.setRangeText(`{${fields.value}}`, input.selectionStart, input.selectionEnd, 'end');
+            fields.value = '';
+            input.focus();
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          },
+        },
+      });
+
+      this.fillCustomFields(fields);
+
+      return el('div', { class: 'deb-column__custom' }, input, el('div', { class: 'select' }, fields));
+    }
+
+    fillCustomFields(select) {
+      const groups = new Map();
+      this.payload.fields.forEach((field) => {
+        if (!groups.has(field.group)) {
+          groups.set(field.group, el('optgroup', { label: field.group }));
+        }
+        groups.get(field.group).append(el('option', { value: field.path }, field.label));
+      });
+      select.replaceChildren(el('option', { value: '' }, t('Add a field…')), ...groups.values());
+    }
+
+    checkCustomText(item) {
+      const available = new Set(this.payload.fields.map((field) => field.path));
+      const paths = [...item.querySelector('[data-deb-custom-text]').value.matchAll(/\{([^{}]+)\}/g)].map((match) => match[1].trim());
+      const unknown = [...new Set(paths)].filter((path) => !available.has(path));
+      const message = item.querySelector('.deb-column__missing');
+      message.hidden = !unknown.length;
+      message.textContent = t('These fields do not exist for this choice of data, and stay empty: {fields}', { fields: unknown.join(', ') });
+    }
+
     nameColumnButtons(item) {
-      const column = item.querySelector('.deb-column__label input').value || item.dataset.path;
+      const path = this.isCustom(item.dataset.path) ? t('Custom column') : item.dataset.path;
+      const column = item.querySelector('.deb-column__label input').value || path;
       const title = (selector, message) => {
         const button = item.querySelector(selector);
         button.title = t(message, { column });
@@ -371,23 +439,27 @@
       title('.move', 'Move {column}. Use the arrow keys.');
       title('.settings', 'Settings for {column}');
       title('.delete', 'Remove {column}');
-      item.querySelector('.deb-column__label input').setAttribute('aria-label', t('Column name for {field}', { field: item.dataset.path }));
+      item.querySelector('.deb-column__label input').setAttribute('aria-label', t('Column name for {field}', { field: path }));
+      item.querySelector('[data-deb-custom-text]')?.setAttribute('aria-label', t('Text of {column}', { column }));
+      item.querySelector('[data-deb-custom-field]')?.setAttribute('aria-label', t('Field to add to {column}', { column }));
     }
 
     fillColumnSettings(container, column, key) {
       const type = this.payload.fields.find((field) => field.path === column.path)?.type ?? 'text';
+      const custom = this.isCustom(column.path);
       const saved = column.settings ?? {};
       const id = (name) => `deb-column-${key}-${name}`;
       const name = (setting) => `fields[${key}][settings][${setting}]`;
       const field = (setting, label, input) =>
         el('div', { class: 'deb-column__setting' }, el('label', { for: id(setting) }, label), input);
 
-      if (type === 'date' || saved.dateFormat) {
+      // A custom column can hold fields of every type.
+      if (custom || type === 'date' || saved.dateFormat) {
         container.append(
           field('dateFormat', t('Date format'), select(name('dateFormat'), this.settings.dateFormats, saved.dateFormat ?? this.settings.dateFormats[0].value, { id: id('dateFormat') }).wrapper)
         );
       }
-      if (type === 'number' || saved.decimalPlaces !== undefined) {
+      if (custom || type === 'number' || saved.decimalPlaces !== undefined) {
         const choices = [{ value: '', label: t('As it is') }, ...[0, 1, 2, 3, 4, 5, 6].map((count) => ({ value: String(count), label: String(count) }))];
         container.append(field('decimalPlaces', t('Decimals'), select(name('decimalPlaces'), choices, String(saved.decimalPlaces ?? ''), { id: id('decimalPlaces') }).wrapper));
       }
@@ -437,7 +509,11 @@
       const available = new Set(this.payload.fields.map((field) => field.path));
       columns.forEach((column, index) => {
         column.querySelector('[data-order]').value = index + 1;
-        column.querySelector('.deb-column__missing').hidden = available.has(column.dataset.path);
+        if (this.isCustom(column.dataset.path)) {
+          this.checkCustomText(column);
+        } else {
+          column.querySelector('.deb-column__missing').hidden = available.has(column.dataset.path);
+        }
       });
       const chosen = new Set(columns.map((column) => column.dataset.path));
       this.find('fields')

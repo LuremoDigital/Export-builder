@@ -12,7 +12,12 @@ use craft\commerce\models\Transaction;
 use craft\commerce\Plugin as Commerce;
 use craft\elements\Address;
 use craft\helpers\Db;
+use Luremo\DataExportBuilder\events\ExportQueryEvent;
+use Luremo\DataExportBuilder\helpers\TableColumnHelper;
+use Luremo\DataExportBuilder\models\ExportField;
 use Luremo\DataExportBuilder\models\ExportTemplate;
+use Luremo\DataExportBuilder\services\QueryService;
+use yii\base\Event;
 
 final class CommerceAccountingExportTest extends IntegrationTestCase
 {
@@ -151,6 +156,49 @@ final class CommerceAccountingExportTest extends IntegrationTestCase
 
         self::assertEqualsCanonicalizing([1, 2], array_column($rows, 'Qty'));
         self::assertEqualsCanonicalizing(['CHAIN-02', 'RING-01'], array_column($rows, 'SKU'));
+    }
+
+    public function testACustomColumnFollowsTheProductOfItsRow(): void
+    {
+        $template = $this->lineItemTemplate(self::PERIOD);
+        $template->fields[] = new ExportField(['fieldPath' => 'custom:1', 'columnLabel' => 'Line', 'sortOrder' => 99, 'settings' => ['template' => '{number}/{lineItems.sku}']]);
+        self::assertTrue($this->plugin()->get('templates')->saveTemplate($template));
+        $lines = array_map(static fn(array $row): ?string => end($row), array_slice($this->csvRows($this->runExport($template)), 1));
+
+        self::assertEqualsCanonicalizing([$this->order->number . '/CHAIN-02', $this->order->number . '/RING-01'], $lines);
+    }
+
+    public function testALimitFromOtherCodeCountsOrdersAndNotProducts(): void
+    {
+        $limit = static function(ExportQueryEvent $event): void {
+            $event->query->orderBy(['elements.id' => SORT_ASC])->limit(1);
+        };
+        Event::on(QueryService::class, QueryService::EVENT_DEFINE_QUERY, $limit);
+        try {
+            // The order has two products and is older than the cart, which has none.
+            $template = $this->lineItemTemplate(['fieldConditions' => [['field' => 'number', 'operator' => 'notEmpty', 'value' => '']]]);
+            $preview = $this->plugin()->get('exports')->preview($template);
+            $run = $this->runExport($template);
+        } finally {
+            Event::off(QueryService::class, QueryService::EVENT_DEFINE_QUERY, $limit);
+        }
+
+        self::assertSame(2, $preview['total']);
+        self::assertCount(2, $preview['rows']);
+        self::assertSame(2, $run->rowCount);
+    }
+
+    /** The columns of the order list, exported from that list. */
+    public function testEveryColumnOfTheOrderList(): void
+    {
+        $attributes = array_map(strval(...), array_keys(Craft::$app->getElementSources()->getAvailableTableAttributes(Order::class)));
+        $columns = TableColumnHelper::columns(Order::class, '*', $attributes);
+        $row = $this->plugin()->get('exports')->exportTableColumns(Order::find()->id($this->order->id), $columns)[0];
+
+        self::assertCount(count($columns), $row);
+        self::assertSame($row, array_filter($row, is_scalar(...)));
+        self::assertSame((float)$this->order->totalPrice, (float)$row[array_column($columns, 'columnLabel', 'fieldPath')['totalPrice']]);
+        self::assertDoesNotMatchRegularExpression('/<(?:div|span|a|svg|craft-)\b/i', implode(' ', $row));
     }
 
     /** @param array<string, mixed> $filters */

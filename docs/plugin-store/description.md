@@ -36,6 +36,8 @@ Craft's own export button is fine for a quick list. Export Builder is for the ex
 - A history with every run, its result and its file
 - Files deleted after a number of days, if you want that
 - Your saved exports in the Export menu of Craft's own element lists
+- Export exactly the columns you see in such a list, without setting anything up
+- Events for developers, to change rows and values or to do something after a run
 - Copy an export to another site as a settings file
 - Separate permissions for setting up, running and downloading
 
@@ -46,6 +48,7 @@ Craft's own export button is fine for a quick list. Export Builder is for the ex
 - **An accounting export** with one row per order: totals, discounts, shipping, tax, line items and refunds
 - **Form submissions** from Formie and Wheel Form
 - **XLSX** with real numbers and dates, and **XML**
+- **Custom columns** with a fixed text, or with fields put together
 - **Schedules**: every hour, day, week or month
 - **Only new rows** since the last run, so that another system does not get a row twice
 - **Delivery** by email, to a webhook, into an asset volume or to an SFTP server
