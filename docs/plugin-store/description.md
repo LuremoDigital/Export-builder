@@ -1,6 +1,6 @@
 <!--
 The Plugin Store listing. Copy it by hand into Craft Console; nothing syncs it.
-It describes version 2.0.0, so publish it together with that release.
+It describes version 2.1.0, so publish it together with that release.
 
 Name: Export Builder
 
